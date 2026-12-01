@@ -101,6 +101,7 @@ typedef struct OHOS_WindowRequest
     SDL_bool                    resizable;
     SDL_bool                    fullscreen;
     char                       *title;
+    void                       *queue;          /* queue of this request, used to restart dispatching */
 
     struct OHOS_WindowRequest  *next;
 } OHOS_WindowRequest;
@@ -434,6 +435,12 @@ static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event)
         return;
     }
     if (OH_ArkUI_UIInputEvent_GetType(input_event) != ARKUI_UIINPUTEVENT_TYPE_TOUCH) {
+        return;
+    }
+    /* A mouse reports its clicks as touch events as well, which would be turned into
+       a second, synthetic mouse press by SDL, so events driven by a pointing device
+       are left to the mouse handler. */
+    if (OH_ArkUI_UIInputEvent_GetToolType(input_event) == UI_INPUT_EVENT_TOOL_TYPE_MOUSE) {
         return;
     }
 
@@ -815,14 +822,23 @@ static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
     napi_call_function(env, window, off_fn, 1, &type, &ignored);
 }
 
+static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info);
+
 static napi_value OHOS_JS_Window_OnRequestDone(napi_env env, napi_callback_info info)
+
 {
     napi_value retval = NULL;
-    void *data;
+    napi_value dispatch_fn = NULL;
+    void *data = NULL;
     OHOS_WindowRequest *request = NULL;
-    
+    OHOS_WindowEventQ *queue = NULL;
+    SDL_bool destroyed = SDL_FALSE;
+
     napi_get_cb_info(env, info, 0, NULL, NULL, &data);
     request = (OHOS_WindowRequest *)data;
+    queue = (OHOS_WindowEventQ *)request->queue;
+    destroyed = (request->cmd == OHOS_WINDOW_CMD_DESTROY) ? SDL_TRUE : SDL_FALSE;
+
     if (request->sem != NULL) {
         SDL_SemPost(request->sem);
     }
@@ -830,6 +846,14 @@ static napi_value OHOS_JS_Window_OnRequestDone(napi_env env, napi_callback_info 
         SDL_free(request->title);
     }
     SDL_free(request);
+
+    /* The next request used to be started from the command's promise, which never
+       runs when that promise rejects, so the queue is restarted from here instead. */
+    if (!destroyed && queue != NULL) {
+        napi_create_function(env, "dispatch", NAPI_AUTO_LENGTH, OHOS_JS_Window_Dispatch, queue, &dispatch_fn);
+        napi_call_function(env, NULL, dispatch_fn, 0, NULL, NULL);
+    }
+
     napi_get_undefined(env, &retval);
     return retval;
 }
@@ -1205,6 +1229,11 @@ static napi_value OHOS_JS_Window_OnSetFullscreen(napi_env env, napi_callback_inf
 
     napi_get_cb_info(env, info, 0, NULL, NULL, &data);
     request = (OHOS_WindowRequest *)data;
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS set fullscreen: window=%u main=%u fullscreen=%d",
+                 (unsigned)request->sdl_window_id, (unsigned)g_ohos_main_window_id,
+                 (int)request->fullscreen);
+
     if (request->sdl_window_id != g_ohos_main_window_id) {
         napi_get_undefined(env, &promise);
         return promise;
@@ -1217,7 +1246,7 @@ static napi_value OHOS_JS_Window_OnSetFullscreen(napi_env env, napi_callback_inf
         napi_create_int32(env, OHOS_WINDOW_PRESENTATION_ENTER_IMMERSIVE, &arg);
         napi_call_function(env, window, fn, 1, &arg, &promise);
     } else {
-        napi_get_named_property(env, window, "restore", &fn);
+        napi_get_named_property(env, window, "recover", &fn);
         napi_call_function(env, window, fn, 0, NULL, &promise);
     }
 
@@ -1434,6 +1463,7 @@ static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
     napi_create_promise(env, &deferred, &promise);
 
     request->ohos_window_ref_value = queue->ohos_window_ref;
+    request->queue = queue;
     request->ohos_window_id_value = queue->ohos_window_id;
     switch (request->cmd) {
         case OHOS_WINDOW_CMD_CREATE:
@@ -1488,9 +1518,6 @@ static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
             break;
     }
     promise = OHOS_Tool_PromiseFinally(env, promise, OHOS_JS_Window_OnRequestDone, request, NULL);
-    if (request->cmd != OHOS_WINDOW_CMD_DESTROY) {
-        promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_Dispatch, queue, NULL);
-    }
     napi_get_undefined(env, &retval);
     napi_resolve_deferred(env, deferred, retval);
     return retval;
@@ -1510,6 +1537,7 @@ static napi_value OHOS_JS_Window_Activate(napi_env env, napi_callback_info info)
     queue = (OHOS_WindowEventQ *)ptr;
     ptr = NULL;
     if (queue->busy == SDL_TRUE) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS queue: activate ignored, busy");
         napi_get_undefined(env, &retval);
         return retval;
     }
@@ -1546,6 +1574,7 @@ static void OHOS_JS_Window_OnRequest(napi_env env, napi_value js_cb, void *conte
         OHOS_WindowEventQueue_Clear(queue);
         OHOS_WindowEventQueue_Unlink(queue);
     }
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS queue: enqueue cmd=%d", (int)request->cmd);
     OHOS_WindowEventQueue_Enqueue(queue, request);
 
     napi_create_external(env, queue, NULL, NULL, &queue_ext);
