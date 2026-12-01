@@ -33,6 +33,7 @@
 #include <ace/xcomponent/native_interface_xcomponent.h>
 #include <window_manager/oh_window_comm.h>
 #include <window_manager/oh_window.h>
+#include "../../video/ohos/SDL_ohosmouse.h"
 
 #include "SDL_system.h"
 #include "SDL_mutex.h"
@@ -287,6 +288,7 @@ static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_
     Uint32 id;
     id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
 
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS surface changed: window=%u %llux%llu", (unsigned)id, (unsigned long long)width, (unsigned long long)height);
     SDL_zero(event);
     event.type = g_ohos_event_base + OHOS_EVENT_GL;
     event.user.code = OHOS_GL_EVENT_SURFACE_CHANGED;
@@ -315,6 +317,7 @@ static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
 
 static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
 {
+    SDL_LogError(SDL_LOG_CATEGORY_INPUT, "OHOS node mouse event");
     ArkUI_UIInputEvent *input_event;
     OHOS_FloatPair position, delta;
     SDL_Event sdl_event;
@@ -323,9 +326,6 @@ static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
     int32_t button;
 
     input_event = OH_ArkUI_NodeEvent_GetInputEvent(event);
-    if (input_event == NULL) {
-        return;
-    }
     if (OH_ArkUI_UIInputEvent_GetType(input_event) != ARKUI_UIINPUTEVENT_TYPE_MOUSE) {
         return;
     }
@@ -578,6 +578,8 @@ static void OHOS_NodeContent_OnEvent(ArkUI_NodeContentEvent *event)
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: xcomponent creation failed");
         return;
     }
+    OHOS_Node_RegisterEvents(node, sdl_window_id);
+
     SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: add %p to %p -> %d",
                 (void *)node, (void *)node_content,
                 (int)OH_ArkUI_NodeContent_AddNode(node_content, node));
@@ -649,6 +651,7 @@ static napi_value OHOS_JS_Window_OnRectChange(napi_env env, napi_callback_info i
     rect->w = (int32_t)properties.drawableRect.width;
     rect->h = (int32_t)properties.drawableRect.height;
 
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS rect change: window=%d,%d %dx%d drawable=%d,%d %dx%d", (int)properties.windowRect.posX, (int)properties.windowRect.posY, (int)properties.windowRect.width, (int)properties.windowRect.height, (int)properties.drawableRect.posX, (int)properties.drawableRect.posY, (int)properties.drawableRect.width, (int)properties.drawableRect.height);
     SDL_zero(event);
     event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
     event.user.code = OHOS_WINDOW_EVENT_RECT_CHANGED;
@@ -861,6 +864,19 @@ static napi_value OHOS_JS_Window_OnWindowObtained(napi_env env, napi_callback_in
     napi_get_named_property(env, argv[0], "getWindowProperties", &fn);
     napi_call_function(env, argv[0], fn, 0, NULL, &properteis);
     napi_get_named_property(env, properteis, "id", &id);
+    {
+        napi_value win_rect = NULL, r = NULL;
+        int32_t l = 0, t = 0, w = 0, h = 0;
+
+        napi_get_named_property(env, properteis, "windowRect", &win_rect);
+        if (win_rect != NULL) {
+            napi_get_named_property(env, win_rect, "left", &r); napi_get_value_int32(env, r, &l);
+            napi_get_named_property(env, win_rect, "top", &r); napi_get_value_int32(env, r, &t);
+            napi_get_named_property(env, win_rect, "width", &r); napi_get_value_int32(env, r, &w);
+            napi_get_named_property(env, win_rect, "height", &r); napi_get_value_int32(env, r, &h);
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS window rect: %d,%d %dx%d", l, t, w, h);
+        }
+    }
     napi_get_value_int32(env, id, request->ohos_window_id_slot);
     request->ohos_window_id_value = *request->ohos_window_id_slot;
 
@@ -873,6 +889,8 @@ static napi_value OHOS_JS_Window_OnWindowObtained(napi_env env, napi_callback_in
     event.user.data1 = (void *)(intptr_t)request->ohos_window_id_value;
     SDL_PushEvent(&event);
 
+    /* The window id is known now, so the window listeners can carry it. */
+    OHOS_JS_Window_RegisterListeners(env, argv[0], request->sdl_window_id, request->ohos_window_id_value);
     napi_create_string_utf8(env, g_ohos_window_page_name, NAPI_AUTO_LENGTH, &path);
     napi_get_named_property(env, argv[0], "loadContent", &load_content_fn);
 
@@ -1224,30 +1242,75 @@ static napi_value OHOS_JS_Window_OnSetTitle(napi_env env, napi_callback_info inf
 
 static napi_value OHOS_JS_Window_OnSetSize(napi_env env, napi_callback_info info)
 {
-    int32_t result;
     void *data = NULL;
     OHOS_WindowRequest *request = NULL;
-    napi_value retval = NULL;
-    WindowManager_WindowProperties window_properties;
-    int32_t height_offset = 0;
-    int32_t width = 0, height = 0;
-    napi_value window = NULL, fn = NULL, promise = NULL;
-    napi_value argv[2] = { NULL };
+    napi_value window = NULL;
+    napi_value context = NULL;
+    napi_value fn = NULL;
+    napi_value arg = NULL;
+    napi_value result = NULL;
+    napi_value exception = NULL;
+    napi_value argv[2] = { NULL, NULL };
+    napi_value promise = NULL;
+    bool decor_visible = false;
+    double decor_vp = 0.0;
+    double decor_px = 0.0;
+    bool pending = false;
+    int32_t width = 0;
+    int32_t height = 0;
 
     napi_get_cb_info(env, info, 0, NULL, NULL, &data);
     request = (OHOS_WindowRequest *)data;
+    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
 
-    result = OH_WindowManager_GetWindowProperties(request->ohos_window_id_value, &window_properties);
-    if (result != 0) {
-        napi_get_undefined(env, &retval);
-        return retval;
+    /* Ask the window whether it really shows a title bar instead of trusting the
+       request: the previous call may have been rejected by the platform. */
+    if (napi_get_named_property(env, window, "getWindowDecorVisible", &fn) == napi_ok &&
+        napi_call_function(env, window, fn, 0, NULL, &result) == napi_ok) {
+        napi_get_value_bool(env, result, &decor_visible);
+    } else {
+        decor_visible = (request->bordered == SDL_TRUE);
     }
-    height_offset = window_properties.windowRect.height - window_properties.drawableRect.height;
+
+    /* A window is sized including its title bar while the request carries the size
+       of the content area, so the title bar has to be added on top. */
+    if (decor_visible) {
+        if (napi_get_named_property(env, window, "getWindowDecorHeight", &fn) == napi_ok &&
+            napi_call_function(env, window, fn, 0, NULL, &result) == napi_ok) {
+            napi_get_value_double(env, result, &decor_vp);
+
+            /* Convert with the window's own UIContext so vp and px are converted
+               exactly the way ArkUI converted them when it laid the window out. */
+            if (napi_get_named_property(env, window, "getUIContext", &fn) == napi_ok &&
+                napi_call_function(env, window, fn, 0, NULL, &context) == napi_ok &&
+                napi_get_named_property(env, context, "vp2px", &fn) == napi_ok &&
+                napi_create_double(env, decor_vp, &arg) == napi_ok &&
+                napi_call_function(env, context, fn, 1, &arg, &result) == napi_ok) {
+                napi_get_value_double(env, result, &decor_px);
+            }
+        }
+    }
+
+    /* A rejected call leaves a pending exception that would break the rest of the
+       promise chain; the title bar is then simply not accounted for. */
+    napi_is_exception_pending(env, &pending);
+    if (pending) {
+        napi_get_and_clear_last_exception(env, &exception);
+        decor_vp = 0.0;
+        decor_px = 0.0;
+    }
+
     width = request->width;
-    height = request->height + height_offset;
+    height = request->height + (int32_t)SDL_lround(decor_px);
+
+    /* Temporary: shows what the platform reports until the sizes are trusted. */
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS set size: requested=%dx%d visible=%d decor=%.1fvp/%.1fpx send=%dx%d",
+                 request->width, request->height, (int)decor_visible,
+                 decor_vp, decor_px, width, height);
+
     napi_create_int32(env, width, &argv[0]);
     napi_create_int32(env, height, &argv[1]);
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
     napi_get_named_property(env, window, "resize", &fn);
     napi_call_function(env, window, fn, 2, argv, &promise);
     return promise;
@@ -2036,6 +2099,27 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
     napi_get_undefined(env, &retval);
     return retval;
 }
+/* Temporary: proves the OHOS custom cursor path can be created without a window. */
+static void OHOS_Tool_CursorSelfTest(void)
+{
+    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 32, 32, 32, SDL_PIXELFORMAT_ARGB8888);
+    SDL_Cursor *cursor = NULL;
+
+    if (surface == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "SELFTEST: surface creation failed: %s", SDL_GetError());
+        return;
+    }
+
+    SDL_FillRect(surface, NULL, 0xFFFF0000);
+    cursor = OHOS_CreateCursor(surface, 0, 0);
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "SELFTEST: OHOS_CreateCursor -> %p", (void *)cursor);
+
+    if (cursor != NULL) {
+        OHOS_FreeCursor(cursor);
+    }
+    SDL_FreeSurface(surface);
+}
+
 
 static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_callback_info info)
 {
@@ -2047,6 +2131,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_
     napi_create_reference(env, argv[1], 1, &g_ohos_window_stage_ref);
     OHOS_JS_Window_Init(env, NULL);
     OHOS_Main_StartApp();
+    OHOS_Tool_CursorSelfTest();
     napi_get_undefined(env, &retval);
     return retval;
 }
