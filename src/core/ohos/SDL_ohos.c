@@ -34,6 +34,7 @@
 #include <window_manager/oh_window_comm.h>
 #include <window_manager/oh_window.h>
 #include "../../video/ohos/SDL_ohosmouse.h"
+#include "../../video/ohos/SDL_ohosevents.h"
 
 #include "SDL_system.h"
 #include "SDL_mutex.h"
@@ -276,11 +277,11 @@ static void OHOS_SurfaceHolder_OnCreated(OH_ArkUI_SurfaceHolder *holder)
     id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
     native_window = OH_ArkUI_XComponent_GetNativeWindow(holder);
     SDL_zero(event);
-    event.type = g_ohos_event_base + OHOS_EVENT_GL;
+    event.type = OHOS_EVENT_GL;
     event.user.code = OHOS_GL_EVENT_SURFACE_CREATED;
     event.user.windowID = id;
     event.user.data1 = (void *)native_window;
-    SDL_PushEvent(&event);
+    OHOS_EventQueue_Post(&event);
 }
 
 static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_t width, uint64_t height)
@@ -291,12 +292,12 @@ static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_
 
     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS surface changed: window=%u %llux%llu", (unsigned)id, (unsigned long long)width, (unsigned long long)height);
     SDL_zero(event);
-    event.type = g_ohos_event_base + OHOS_EVENT_GL;
+    event.type = OHOS_EVENT_GL;
     event.user.code = OHOS_GL_EVENT_SURFACE_CHANGED;
     event.user.windowID = id;
     event.user.data1 = (void *)(uintptr_t)width;
     event.user.data2 = (void *)(uintptr_t)height;
-    SDL_PushEvent(&event);
+    OHOS_EventQueue_Post(&event);
 }
 
 static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
@@ -305,10 +306,10 @@ static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
     Uint32 id;
     id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
     SDL_zero(event);
-    event.type = g_ohos_event_base + OHOS_EVENT_GL;
+    event.type = OHOS_EVENT_GL;
     event.user.code = OHOS_GL_EVENT_SURFACE_DESTROYED;
     event.user.windowID = id;
-    SDL_PushEvent(&event);
+    OHOS_EventQueue_Post(&event);
 }
 
 static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
@@ -339,7 +340,7 @@ static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
     action = OH_ArkUI_MouseEvent_GetMouseAction(input_event);
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_MOUSE;
+    sdl_event.type = OHOS_EVENT_MOUSE;
     sdl_event.user.windowID = sdl_window_id;
 
     switch (action) {
@@ -374,7 +375,7 @@ static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
         return;
     }
 
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 }
 
 static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event)
@@ -412,12 +413,12 @@ static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event)
     }
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_KEYBOARD;
+    sdl_event.type = OHOS_EVENT_KEYBOARD;
     sdl_event.user.code = OHOS_KEYBOARD_EVENT_KEY;
     sdl_event.user.windowID = sdl_window_id;
     sdl_event.user.data1 = (void *)(intptr_t)key_code;
     sdl_event.user.data2 = (void *)(intptr_t)key_event_type;
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 }
 
 static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event)
@@ -461,12 +462,12 @@ static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event)
     position.f[1] = OH_ArkUI_PointerEvent_GetYByIndex(input_event, changed_index);
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_TOUCH;
+    sdl_event.type = OHOS_EVENT_TOUCH;
     sdl_event.user.code = OHOS_TOUCH_EVENT_POINT;
     sdl_event.user.windowID = sdl_window_id;
     sdl_event.user.data1 = (void *)(intptr_t)position.u;
     sdl_event.user.data2 = (void *)(intptr_t)(((Uint64)(Uint32)action << 32) | (Uint32)finger_id);
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 }
 
 static void OHOS_Node_PushFocusEvent(ArkUI_NodeEvent *event, SDL_bool focused)
@@ -480,11 +481,11 @@ static void OHOS_Node_PushFocusEvent(ArkUI_NodeEvent *event, SDL_bool focused)
     }
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    sdl_event.type = OHOS_EVENT_WINDOW;
     sdl_event.user.code = OHOS_WINDOW_EVENT_FOCUS_CHANGED;
     sdl_event.user.windowID = sdl_window_id;
     sdl_event.user.data1 = (void *)(intptr_t)focused;
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 }
 
 static void OHOS_Node_OnFocus(ArkUI_NodeEvent *event)
@@ -627,11 +628,11 @@ static napi_value OHOS_JS_Window_OnWindowEvent(napi_env env, napi_callback_info 
     napi_get_value_int32(env, argv[0], &event_type);
 
     SDL_zero(event);
-    event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    event.type = OHOS_EVENT_WINDOW;
     event.user.code = OHOS_WINDOW_EVENT_STATE_CHANGED;
     event.user.windowID = listener->sdl_window_id;
     event.user.data1 = (void *)(uintptr_t)event_type;
-    SDL_PushEvent(&event);
+    OHOS_EventQueue_Post(&event);
 
     napi_get_undefined(env, &retval);
     return retval;
@@ -660,12 +661,12 @@ static napi_value OHOS_JS_Window_OnRectChange(napi_env env, napi_callback_info i
 
     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS rect change: window=%d,%d %dx%d drawable=%d,%d %dx%d", (int)properties.windowRect.posX, (int)properties.windowRect.posY, (int)properties.windowRect.width, (int)properties.windowRect.height, (int)properties.drawableRect.posX, (int)properties.drawableRect.posY, (int)properties.drawableRect.width, (int)properties.drawableRect.height);
     SDL_zero(event);
-    event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    event.type = OHOS_EVENT_WINDOW;
     event.user.code = OHOS_WINDOW_EVENT_RECT_CHANGED;
     event.user.windowID = listener->sdl_window_id;
     event.user.data1 = (void *)rect;
     event.user.data2 = (void *)(uintptr_t)properties.displayId;
-    SDL_PushEvent(&event);
+    OHOS_EventQueue_Post(&event);
 
     napi_get_undefined(env, &retval);
     return retval;
@@ -686,11 +687,11 @@ static napi_value OHOS_JS_Window_OnStatusChange(napi_env env, napi_callback_info
     napi_get_value_int32(env, argv[0], &status);
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    sdl_event.type = OHOS_EVENT_WINDOW;
     sdl_event.user.code = OHOS_WINDOW_EVENT_STATUS_CHANGED;
     sdl_event.user.windowID = listener->sdl_window_id;
     sdl_event.user.data1 = (void *)(intptr_t)status;
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 
     napi_get_undefined(env, &retval);
     return retval;
@@ -711,11 +712,11 @@ static napi_value OHOS_JS_Window_OnDisplayIdChange(napi_env env, napi_callback_i
     napi_get_value_int32(env, argv[0], &display_id);
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    sdl_event.type = OHOS_EVENT_WINDOW;
     sdl_event.user.code = OHOS_WINDOW_EVENT_DISPLAY_CHANGED;
     sdl_event.user.windowID = listener->sdl_window_id;
     sdl_event.user.data1 = (void *)(intptr_t)display_id;
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 
     napi_get_undefined(env, &retval);
     return retval;
@@ -736,11 +737,11 @@ static napi_value OHOS_JS_Window_OnVisibilityChange(napi_env env, napi_callback_
     napi_get_value_bool(env, argv[0], &visible);
 
     SDL_zero(sdl_event);
-    sdl_event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    sdl_event.type = OHOS_EVENT_WINDOW;
     sdl_event.user.code = OHOS_WINDOW_EVENT_VISIBILITY_CHANGED;
     sdl_event.user.windowID = listener->sdl_window_id;
     sdl_event.user.data1 = (void *)(intptr_t)(visible ? SDL_TRUE : SDL_FALSE);
-    SDL_PushEvent(&sdl_event);
+    OHOS_EventQueue_Post(&sdl_event);
 
     napi_get_undefined(env, &retval);
     return retval;
@@ -907,11 +908,11 @@ static napi_value OHOS_JS_Window_OnWindowObtained(napi_env env, napi_callback_in
     /* Hand the OHOS window id to the SDL thread; SDL_WindowData stores it for the
        cursor hooks, which need it to address the window. */
     SDL_zero(event);
-    event.type = g_ohos_event_base + OHOS_EVENT_WINDOW;
+    event.type = OHOS_EVENT_WINDOW;
     event.user.code = OHOS_WINDOW_EVENT_ID_ASSIGNED;
     event.user.windowID = request->sdl_window_id;
     event.user.data1 = (void *)(intptr_t)request->ohos_window_id_value;
-    SDL_PushEvent(&event);
+    OHOS_EventQueue_Post(&event);
 
     /* The window id is known now, so the window listeners can carry it. */
     OHOS_JS_Window_RegisterListeners(env, argv[0], request->sdl_window_id, request->ohos_window_id_value);

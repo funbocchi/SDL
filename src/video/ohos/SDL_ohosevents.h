@@ -26,6 +26,7 @@
 
 #include "../SDL_sysvideo.h"
 #include "../../core/ohos/SDL_ohos.h"
+#include "SDL_events.h"
 
 /* Hook */
 
@@ -36,9 +37,12 @@ extern void OHOS_SendWakeupEvent(_THIS, SDL_Window *window);
 extern int OHOS_WaitEventTimeout(_THIS, int timeout);
 
 /* Private */
-extern void OHOS_Event_Register(void);
 
-extern Uint32 g_ohos_event_base;
+extern void OHOS_InitEvents(void);
+
+extern void OHOS_QuitEvents(void);
+
+extern void OHOS_EventQueue_Post(const SDL_Event *event);
 
 #endif /* SDL_OHOSEVENTS_H */
 

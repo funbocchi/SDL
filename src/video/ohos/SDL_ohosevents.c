@@ -39,11 +39,84 @@
 #include "SDL_ohosgles.h"
 #endif
 
-Uint32 g_ohos_event_base;
+/* banished */
 
-void OHOS_Event_Register(void)
+#define OHOS_EVENT_QUEUE_SIZE 1024
+
+static SDL_Event  ohos_event_queue[OHOS_EVENT_QUEUE_SIZE];
+static int        ohos_event_queue_head;
+static int        ohos_event_queue_count;
+static SDL_mutex *ohos_event_queue_lock = NULL;
+
+void OHOS_InitEvents(void)
 {
-    g_ohos_event_base = SDL_RegisterEvents(OHOS_EVENT_COUNT);
+    if (ohos_event_queue_lock == NULL) {
+        ohos_event_queue_lock = SDL_CreateMutex();
+        if (ohos_event_queue_lock == NULL) {
+            SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                         "OHOS_InitEvents: SDL_CreateMutex failed: %s", SDL_GetError());
+            return;
+        }
+    }
+
+    SDL_zero(ohos_event_queue);
+
+    ohos_event_queue_head = 0;
+    ohos_event_queue_count = 0;
+}
+
+void OHOS_QuitEvents(void)
+{
+    if (ohos_event_queue_lock != NULL) {
+        SDL_DestroyMutex(ohos_event_queue_lock);
+        ohos_event_queue_lock = NULL;
+    }
+
+    ohos_event_queue_head = 0;
+    ohos_event_queue_count = 0;
+}
+
+/* The event is copied by value into the ring buffer: the caller keeps ownership of
+   the value it passes and may let it go out of scope once this returns. */
+void OHOS_EventQueue_Post(const SDL_Event *event)
+{
+    SDL_VideoDevice *device;
+
+    if (event == NULL) {
+        return;
+    }
+
+    SDL_LockMutex(ohos_event_queue_lock);
+    /* Unloading the oldest event when the queue is full */
+    if (ohos_event_queue_count == OHOS_EVENT_QUEUE_SIZE) {
+        /* Keep the newest input: drop the oldest sample instead of blocking. */
+        ohos_event_queue_head = (ohos_event_queue_head + 1) % OHOS_EVENT_QUEUE_SIZE;
+        --ohos_event_queue_count;
+    }
+    ohos_event_queue[(ohos_event_queue_head + ohos_event_queue_count) % OHOS_EVENT_QUEUE_SIZE] = *event;
+    ++ohos_event_queue_count;
+    SDL_UnlockMutex(ohos_event_queue_lock);
+
+    device = SDL_GetVideoDevice();
+    if (device != NULL) {
+        OHOS_SendWakeupEvent(device, NULL);
+    }
+}
+
+static SDL_bool OHOS_EventQueue_Pop(SDL_Event *event)
+{
+    SDL_bool retval = SDL_FALSE;
+
+    SDL_LockMutex(ohos_event_queue_lock);
+    if (ohos_event_queue_count > 0) {
+        *event = ohos_event_queue[ohos_event_queue_head];
+        ohos_event_queue_head = (ohos_event_queue_head + 1) % OHOS_EVENT_QUEUE_SIZE;
+        --ohos_event_queue_count;
+        retval = SDL_TRUE;
+    }
+    SDL_UnlockMutex(ohos_event_queue_lock);
+
+    return retval;
 }
 
 static void OHOS_Tool_DrainWakeup(int fd)
@@ -58,16 +131,8 @@ void OHOS_PumpEvents(_THIS)
 {
     SDL_Event event;
 
-    if (g_ohos_event_base == (Uint32)-1) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "g_ohos_event_base invalid");
-        return;
-    }
-
-    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, g_ohos_event_base, g_ohos_event_base + OHOS_EVENT_COUNT - 1) > 0) {
-        SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS_PumpEvents: base=%u type=%u code=%u window=%u",
-                     g_ohos_event_base, event.type, event.user.code, event.user.windowID);
-        switch (event.type - g_ohos_event_base) {
+    while (OHOS_EventQueue_Pop(&event)) {
+        switch (event.type) {
         case OHOS_EVENT_WINDOW:
             OHOS_Window_HandleEvent(_this, &event);
             break;
