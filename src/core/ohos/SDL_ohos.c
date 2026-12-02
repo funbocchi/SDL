@@ -135,7 +135,6 @@ static OHOS_WindowEventQ *OHOS_WindowEventQueue_Create(Uint32 sdl_window_id)
         return NULL;
     }
     queue->sdl_window_id = sdl_window_id;
-    queue->sem = SDL_CreateSemaphore(1);
     queue->lock = SDL_CreateMutex();
     if (queue->lock == NULL) {
         SDL_free(queue);
@@ -207,8 +206,23 @@ static void OHOS_WindowEventQueue_Clear(OHOS_WindowEventQ *queue)
     }
 }
 
-static void OHOS_WindowEventQueue_Destroy(Uint32 sdl_window_id)
-{}
+static void OHOS_WindowEventQueue_Destroy(OHOS_WindowEventQ *queue)
+{
+    if (queue == NULL) {
+        return;
+    }
+
+    if (queue->lock != NULL) {
+        SDL_DestroyMutex(queue->lock);
+        queue->lock = NULL;
+    }
+    
+    if (queue->sem != NULL) {
+        SDL_DestroySemaphore(queue->sem);
+        queue->sem = NULL;
+    }
+    SDL_free(queue);
+}
 
 static void OHOS_WindowEventQueue_Unlink(OHOS_WindowEventQ *queue)
 {
@@ -240,7 +254,6 @@ static ArkUI_NativeNodeAPI_1 *OHOS_Tool_EnsureNodeApi()
     }
     return node_api;
 }
-
 
 static napi_value OHOS_Tool_PromiseThen(napi_env env, napi_value promise, napi_callback callback, void *data, const char *name)
 {
@@ -603,7 +616,10 @@ static napi_ref                 g_ohos_local_storage_factory_ref = NULL;
 static Uint32                   g_ohos_main_window_id =     0;
 
 static napi_threadsafe_function g_ohos_window_request_tsf = NULL;
+static napi_threadsafe_function g_ohos_app_terminate_tsf = NULL;
 static char                     g_ohos_app_library[56] = "";
+
+static SDL_bool                 g_ohos_app_started =        SDL_FALSE;
 
 /* Window event listeners */
 
@@ -612,6 +628,30 @@ typedef struct OHOS_WindowListener
     Uint32  sdl_window_id;
     int32_t ohos_window_id;
 } OHOS_WindowListener;
+
+static napi_value OHOS_JS_Window_OnWillClose(napi_env env, napi_callback_info info)
+{
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    SDL_Event event;
+    napi_deferred deferred = NULL;
+    napi_value promise = NULL;
+    napi_value result = NULL;
+
+    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    SDL_zero(event);
+    event.type = OHOS_EVENT_WINDOW;
+    event.user.code = OHOS_WINDOW_EVENT_WILL_CLOSE;
+    event.user.windowID = listener->sdl_window_id;
+    OHOS_EventQueue_Post(&event);
+
+    napi_create_promise(env, &deferred, &promise);
+    napi_get_boolean(env, true, &result);
+    napi_resolve_deferred(env, deferred, result);
+
+    return promise;
+}
 
 static napi_value OHOS_JS_Window_OnWindowEvent(napi_env env, napi_callback_info info)
 {
@@ -633,6 +673,10 @@ static napi_value OHOS_JS_Window_OnWindowEvent(napi_env env, napi_callback_info 
     event.user.windowID = listener->sdl_window_id;
     event.user.data1 = (void *)(uintptr_t)event_type;
     OHOS_EventQueue_Post(&event);
+
+    if (event_type == 7 /* WINDOW_DESTROYED */) {
+        SDL_free(listener);
+    }
 
     napi_get_undefined(env, &retval);
     return retval;
@@ -797,6 +841,12 @@ static void OHOS_JS_Window_RegisterListeners(napi_env env, napi_value window, Ui
     argv[0] = type;
     argv[1] = handler;
     napi_call_function(env, window, on_fn, 2, argv, &ignored);
+
+    napi_create_string_utf8(env, "windowWillClose", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosWindowWillClose", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnWillClose, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
 }
 
 static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
@@ -821,12 +871,14 @@ static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
 
     napi_create_string_utf8(env, "windowVisibilityChange", NAPI_AUTO_LENGTH, &type);
     napi_call_function(env, window, off_fn, 1, &type, &ignored);
+
+    napi_create_string_utf8(env, "windowWillClose", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
 }
 
 static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info);
 
 static napi_value OHOS_JS_Window_OnRequestDone(napi_env env, napi_callback_info info)
-
 {
     napi_value retval = NULL;
     napi_value dispatch_fn = NULL;
@@ -1438,10 +1490,13 @@ static napi_value OHOS_JS_Window_SetTitle(napi_env env, napi_value promise, OHOS
 static napi_value OHOS_JS_Window_SetSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
 {
     promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
+    return promise;
 }
+
 static napi_value OHOS_JS_Window_SetPos(napi_env env, napi_value promise, OHOS_WindowRequest *request)
 {
     promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
+    return promise;
 }
 
 static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
@@ -1473,7 +1528,7 @@ static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
             promise = OHOS_JS_Window_Create(env, promise, request);
             break;
         case OHOS_WINDOW_CMD_DESTROY:
-            SDL_free(queue);
+            OHOS_WindowEventQueue_Destroy(queue);
             promise = OHOS_JS_Window_Destroy(env, promise, request);
             break;
         case OHOS_WINDOW_CMD_SET_SIZE:
@@ -1597,6 +1652,26 @@ static napi_value OHOS_JS_Window_Init(napi_env env, napi_value exprts)
     return exprts;
 }
 
+static void OHOS_JS_Window_Quit(napi_env env)
+{
+    (void)env;
+
+    if (g_ohos_window_request_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_window_request_tsf, napi_tsfn_release);
+        g_ohos_window_request_tsf = NULL;
+    }
+}
+
+static void OHOS_JS_App_TerminateQuit(napi_env env)
+{
+    (void)env;
+
+    if (g_ohos_app_terminate_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_app_terminate_tsf, napi_tsfn_release);
+        g_ohos_app_terminate_tsf = NULL;
+    }
+}
+
 /* SDL thread-related processing interfaces */
 
 int OHOS_Window_Create(Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y, SDL_bool resizable)
@@ -1647,6 +1722,20 @@ void OHOS_Window_Destroy(Uint32 sdl_window_id)
     request->cmd = OHOS_WINDOW_CMD_DESTROY;
     request->sdl_window_id = sdl_window_id;
     napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+}
+
+void OHOS_App_Terminate(void)
+{
+    if (g_ohos_app_terminate_tsf == NULL) {
+        return;
+    }
+
+    napi_call_threadsafe_function(g_ohos_app_terminate_tsf, NULL, napi_tsfn_nonblocking);
+}
+
+void OHOS_Window_ResetMainWindowId(void)
+{
+    g_ohos_main_window_id = 0;
 }
 
 void OHOS_Window_SetPos(Uint32 sdl_window_id, int pos_x, int pos_y)
@@ -2057,6 +2146,7 @@ static void *OHOS_StartMainThread(void *unused)
     if (!handle) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "OHOS_Main_StartApp: cannot load '%s'", g_ohos_app_library);
+        g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
 
@@ -2065,31 +2155,64 @@ static void *OHOS_StartMainThread(void *unused)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "OHOS_Main_StartApp: '%s' does not export SDL_main", g_ohos_app_library);
         dlclose(handle);
+        g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
 
     p_main(1, argv);
     dlclose(handle);
+    g_ohos_app_started = SDL_FALSE;
     return NULL;
 }
 
 static void OHOS_Main_StartApp(void)
 {
-    static SDL_bool started = SDL_FALSE;
     pthread_t thread;
     int rc;
 
-    if (started) {
+    if (g_ohos_app_started) {
         return;
     }
-    started = SDL_TRUE;
+    g_ohos_app_started = SDL_TRUE;
 
     rc = pthread_create(&thread, NULL, OHOS_StartMainThread, NULL);
     if (rc != 0) {
+        g_ohos_app_started = SDL_FALSE;
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "OHOS_Main_StartApp: pthread_create=%d", rc);
         return;
     }
     pthread_detach(thread);
+}
+
+/* Creates the TSFN that terminates the UIAbility from the SDL thread. */
+static void OHOS_JS_App_TerminateInit(napi_env env, napi_value ability)
+{
+    napi_value context = NULL;
+    napi_value terminate_fn = NULL;
+    napi_value bind_fn = NULL;
+    napi_value bound_fn = NULL;
+    napi_value resource_name = NULL;
+
+    if (ability == NULL) {
+        return;
+    }
+    if (napi_get_named_property(env, ability, "context", &context) != napi_ok || context == NULL) {
+        return;
+    }
+    if (napi_get_named_property(env, context, "terminateSelf", &terminate_fn) != napi_ok || terminate_fn == NULL) {
+        return;
+    }
+    if (napi_get_named_property(env, terminate_fn, "bind", &bind_fn) != napi_ok || bind_fn == NULL) {
+        return;
+    }
+
+    /* terminateSelf.bind(context) keeps the receiver inside the function itself. */
+    napi_call_function(env, terminate_fn, bind_fn, 1, &context, &bound_fn);
+
+    napi_create_string_utf8(env, "ohosAppTerminateTSF", NAPI_AUTO_LENGTH, &resource_name);
+    napi_create_threadsafe_function(env, bound_fn, NULL, resource_name,
+                                    0, 1, NULL, NULL, NULL, NULL,
+                                    &g_ohos_app_terminate_tsf);
 }
 
 /* Register related interfaces and bind UIAbility lifecycle callback functions. */
@@ -2102,6 +2225,10 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
     char buf[sizeof(g_ohos_app_library)];
 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+
+    if (argc >= 1 && argv[0] != NULL) {
+        OHOS_JS_App_TerminateInit(env, argv[0]);
+    }
 
     SDL_strlcpy(buf, "libmain.so", sizeof(buf));
     if (argc >= 4) {
@@ -2129,6 +2256,7 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
     napi_get_undefined(env, &retval);
     return retval;
 }
+
 /* Temporary: proves the OHOS custom cursor path can be created without a window. */
 static void OHOS_Tool_CursorSelfTest(void)
 {
@@ -2149,7 +2277,6 @@ static void OHOS_Tool_CursorSelfTest(void)
     }
     SDL_FreeSurface(surface);
 }
-
 
 static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_callback_info info)
 {
@@ -2175,6 +2302,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageWillDestroy(napi_env env, 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     SDL_SendAppEvent(SDL_APP_TERMINATING);
     napi_delete_reference(env, g_ohos_window_stage_ref);
+    g_ohos_window_stage_ref = NULL;
     napi_get_undefined(env, &retval);
     return retval;
 }
@@ -2199,6 +2327,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageDestroy(napi_env env, napi
 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
 
+    OHOS_JS_Window_Quit(env);
     napi_get_undefined(env, &retval);
     return retval;
 }
@@ -2351,6 +2480,8 @@ static napi_value OHOS_Napi_HandleAbilityOnDestroy(napi_env env, napi_callback_i
         g_ohos_local_storage_factory_ref = NULL;
     }
 
+    OHOS_JS_App_TerminateQuit(env);
+    OHOS_RestorePointer();
     napi_get_undefined(env, &retval);
     return retval;
 }

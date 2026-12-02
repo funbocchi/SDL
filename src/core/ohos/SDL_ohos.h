@@ -80,7 +80,8 @@ typedef enum OHOS_WindowEventCode
     OHOS_WINDOW_EVENT_DISPLAY_CHANGED,        /* displayIdChange,        data1 = displayId */
     OHOS_WINDOW_EVENT_VISIBILITY_CHANGED,     /* windowVisibilityChange, data1 = visible */
     OHOS_WINDOW_EVENT_FOCUS_CHANGED,          /* XComponent focus/blur,  data1 = SDL_TRUE when focused */
-    OHOS_WINDOW_EVENT_ID_ASSIGNED             /* window obtained,        data1 = OHOS window id */
+    OHOS_WINDOW_EVENT_ID_ASSIGNED,            /* window obtained,        data1 = OHOS window id */
+    OHOS_WINDOW_EVENT_WILL_CLOSE
 } OHOS_WindowEventCode;
 
 
@@ -91,6 +92,11 @@ extern void OHOS_Locale_GetPreferredLocales(char *buf, size_t buflen);
 
 extern int   OHOS_Window_Create          (Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y, SDL_bool resizable);
 extern void  OHOS_Window_Destroy         (Uint32 sdl_window_id);
+/* Terminate the JS-side application (UIAbility) from the SDL thread. */
+extern void  OHOS_App_Terminate          (void);
+/* The SDL window IDs restart with every application start, so the cached main
+   window ID must not survive into the next run. */
+extern void  OHOS_Window_ResetMainWindowId(void);
 extern void  OHOS_Window_Show            (Uint32 sdl_window_id);
 extern void  OHOS_Window_Hide            (Uint32 sdl_window_id);
 extern void  OHOS_Window_SetSize         (Uint32 sdl_window_id, int width, int height);
