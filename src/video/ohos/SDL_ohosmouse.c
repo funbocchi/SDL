@@ -39,6 +39,7 @@ typedef struct OHOS_CursorData
 {
     int32_t style;                /* Input_PointerStyle, used when custom is NULL */
     Input_CustomCursor *custom;   /* set for cursors created from a surface */
+    OH_PixelmapNative *pixelmap;  /* kept alive while the custom cursor references it */
 } OHOS_CursorData;
 
 static int32_t OHOS_MouseTool_PointerStyleFromSystemCursor(SDL_SystemCursor id)
@@ -71,6 +72,48 @@ static int32_t OHOS_MouseTool_PointerStyleFromSystemCursor(SDL_SystemCursor id)
         return DEFAULT;
     }
 }
+static SDL_Cursor *ohos_pending_cursor = NULL;   /* created before the window id was known */
+/* Pushes a cursor to the platform and makes the pointer visible. */
+static void OHOS_MouseTool_ApplyCursor(SDL_Cursor *cursor)
+{
+    SDL_Window *window;
+    SDL_WindowData *window_data;
+    OHOS_CursorData *cursor_data;
+    Input_CursorConfig *config;
+    Input_Result result;
+
+    window = SDL_GetMouseFocus();
+    window_data = (window != NULL) ? (SDL_WindowData *)window->driverdata : NULL;
+    cursor_data = (cursor != NULL) ? (OHOS_CursorData *)cursor->driverdata : NULL;
+
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS cursor: apply window=%p ohos_id=%d custom=%p",
+                 (void *)window, window_data ? window_data->ohos_window_id : -1,
+                 cursor_data ? (void *)cursor_data->custom : NULL);
+
+    if (window_data == NULL || window_data->ohos_window_id == 0 || cursor_data == NULL) {
+        return;
+    }
+
+    {
+        Input_Result probe = OH_Input_SetPointerStyle(window_data->ohos_window_id, DEFAULT);
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS cursor: probe style result=%d", (int)probe);
+    }
+    if (cursor_data->custom != NULL) {
+        config = OH_Input_CursorConfig_Create(SDL_TRUE);
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS cursor: config=%p", (void *)config);
+        result = OH_Input_SetCustomCursor(window_data->ohos_window_id, cursor_data->custom, config);
+        if (config != NULL) {
+            OH_Input_CursorConfig_Destroy(&config);
+        }
+    } else {
+        result = OH_Input_SetPointerStyle(window_data->ohos_window_id, cursor_data->style);
+    }
+
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS cursor: apply result=%d", (int)result);
+    result = OH_Input_SetPointerVisible(true);
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS cursor: visible -> %d", (int)result);
+}
+
 
 SDL_Cursor *OHOS_CreateSystemCursor(SDL_SystemCursor id)
 {
@@ -161,8 +204,14 @@ SDL_Cursor *OHOS_CreateCursor(SDL_Surface *surface, int hot_x, int hot_y)
     data->style = DEFAULT;
     data->custom = custom;
     custom = NULL;
+    data->pixelmap = pixelmap;
+    pixelmap = NULL;
 
     cursor->driverdata = data;
+
+
+    /* The window id usually is not known yet, so the motion handler applies it later. */
+    ohos_pending_cursor = cursor;
 
 done:
     if (options != NULL) {
@@ -203,6 +252,9 @@ int OHOS_ShowCursor(SDL_Cursor *cursor)
 
     if (window_data != NULL && window_data->ohos_window_id != 0 && cursor_data != NULL) {
         if (cursor_data->custom != NULL) {
+            {
+                Input_Result probe = OH_Input_SetPointerStyle(window_data->ohos_window_id, DEFAULT);
+            }
             config = OH_Input_CursorConfig_Create(SDL_TRUE);
             result = OH_Input_SetCustomCursor(window_data->ohos_window_id, cursor_data->custom, config);
             if (config != NULL) {
@@ -225,6 +277,13 @@ int OHOS_ShowCursor(SDL_Cursor *cursor)
     return 0;
 }
 
+/* The pointer visibility is a per-process state, so it has to be restored when
+   the SDL application goes away, or every other window keeps it hidden. */
+void OHOS_RestorePointer(void)
+{
+    (void)OH_Input_SetPointerVisible(true);
+}
+
 /* ArkUI numbers the buttons LEFT, RIGHT, MIDDLE, BACK, FORWARD, while SDL has
    MIDDLE and RIGHT the other way around, so this must never be a plain cast. */
 static Uint8 OHOS_MouseTool_ButtonFromArkUI(int32_t arkui_button)
@@ -245,30 +304,38 @@ static Uint8 OHOS_MouseTool_ButtonFromArkUI(int32_t arkui_button)
     }
 }
 
+/* The absolute coordinates require unit conversion. Relative displacements do not. */
 static void OHOS_Mouse_HandleMove(_THIS, const SDL_Event *event)
 {
     SDL_Window *window;
+    SDL_WindowData *window_data;
     OHOS_FloatPair payload;
+    SDL_MouseID mouse_id;
+    int relative_mode;
 
     (void)_this;
+
+    mouse_id = 0;
 
     window = SDL_GetWindowFromID(event->user.windowID);
     if (window == NULL) {
         return;
     }
+    window_data = (SDL_WindowData *)window->driverdata;
 
     if (SDL_GetRelativeMouseMode() == SDL_TRUE) {
-        /* The raw delta keeps changing once the pointer is locked or at the edge. */
+        relative_mode = 1;
         payload.u = (Uint64)(intptr_t)event->user.data2;
-        SDL_SendMouseMotion(window, 0, 1,
-                            (int)SDL_lroundf(payload.f[0]),
-                            (int)SDL_lroundf(payload.f[1]));
     } else {
+        relative_mode = 0;
         payload.u = (Uint64)(intptr_t)event->user.data1;
-        SDL_SendMouseMotion(window, 0, 0,
-                            (int)SDL_lroundf(payload.f[0]),
-                            (int)SDL_lroundf(payload.f[1]));
+        SDL_LogError(SDL_LOG_CATEGORY_INPUT, "OHOS mouse: raw=%.1f,%.1f density=%.3f", payload.f[0], payload.f[1], window_data->display_density);
+        /* As of version 26.0.0, the relevant interface still returns values in px units through setUnit, 
+        which remains consistent with the design intent and has not been implemented. */
+        payload.f[0] *= window_data->display_density;
+        payload.f[1] *= window_data->display_density;
     }
+    SDL_SendMouseMotion(window, mouse_id, relative_mode, (int)SDL_lroundf(payload.f[0]), (int)SDL_lroundf(payload.f[1]));
 }
 
 static void OHOS_Mouse_HandleButton(_THIS, const SDL_Event *event)
@@ -290,6 +357,12 @@ static void OHOS_Mouse_HandleButton(_THIS, const SDL_Event *event)
     }
     state = (Uint8)(intptr_t)event->user.data2;
 
+    {
+        int mx = 0, my = 0;
+        SDL_GetMouseState(&mx, &my);
+        SDL_LogError(SDL_LOG_CATEGORY_INPUT, "OHOS mouse button: button=%d state=%d at %d,%d focus=%s",
+                     button, state, mx, my, (window->flags & SDL_WINDOW_INPUT_FOCUS) ? "yes" : "no");
+    }
     SDL_SendMouseButton(window, 0, state, button);
 }
 
@@ -357,6 +430,9 @@ void OHOS_FreeCursor(SDL_Cursor *cursor)
         if (data->custom != NULL) {
             OH_Input_CustomCursor_Destroy(&data->custom);
         }
+        if (data->pixelmap != NULL) {
+            OH_PixelmapNative_Release(data->pixelmap);
+        }
         SDL_free(data);
     }
     SDL_free(cursor);
@@ -419,6 +495,7 @@ void OHOS_MouseInit(void)
 {
     SDL_Mouse *mouse = SDL_GetMouse();
 
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS mouse init: mouse=%p", (void *)mouse);
     mouse->CreateCursor = OHOS_CreateCursor;
     mouse->CreateSystemCursor = OHOS_CreateSystemCursor;
     mouse->ShowCursor = OHOS_ShowCursor;
