@@ -39,12 +39,15 @@
 int OHOS_CreateWindow(_THIS, SDL_Window *window)
 {
     SDL_WindowData *data = NULL;
+    SDL_VideoDisplay *display = NULL;
 
     data = (SDL_WindowData *)SDL_calloc(1, sizeof(SDL_WindowData));
     if (data == NULL) {
         return SDL_OutOfMemory();
     }
     window->driverdata = (void *)data;
+    display = SDL_GetDisplay(window->display_index);
+    data->display_density = (display->driverdata != NULL) ? ((SDL_DisplayData *)display->driverdata)->density_pixels : 1.0f;
 
     /* The real drawable size only arrives once the ArkUI surface reports back, but
      * renderers query it during creation, so start from the window size. */
@@ -367,9 +370,6 @@ static void OHOS_Window_HandleStateChanged(_THIS, const SDL_Event *event)
     case 4: /* WINDOW_HIDDEN */
         SDL_SendWindowEvent(window, SDL_WINDOWEVENT_HIDDEN, 0, 0);
         break;
-    case 7: /* WINDOW_DESTROYED */
-        SDL_SendWindowEvent(window, SDL_WINDOWEVENT_CLOSE, 0, 0);
-        break;
     default:
         break;
     }
@@ -459,9 +459,10 @@ static void OHOS_Window_HandleStatusChanged(_THIS, const SDL_Event *event)
 
 static void OHOS_Window_HandleDisplayChanged(_THIS, const SDL_Event *event)
 {
-    SDL_Window *window;
-    SDL_VideoDisplay *display;
-    SDL_DisplayData *display_data;
+    SDL_Window *window = NULL;
+    SDL_WindowData *window_data = NULL;
+    SDL_VideoDisplay *display = NULL;
+    SDL_DisplayData *display_data = NULL;
     Uint32 display_id;
     int i;
 
@@ -471,6 +472,7 @@ static void OHOS_Window_HandleDisplayChanged(_THIS, const SDL_Event *event)
     if (window == NULL) {
         return;
     }
+    window_data = window->driverdata;
 
     display_id = (Uint32)(uintptr_t)event->user.data1;
 
@@ -479,6 +481,7 @@ static void OHOS_Window_HandleDisplayChanged(_THIS, const SDL_Event *event)
         display_data = (SDL_DisplayData *)display->driverdata;
         if (display_data->id == display_id) {
             window->display_index = (Uint32)i;
+            window_data->display_density = display_data->density_pixels;
             break;
         }
     }
@@ -521,6 +524,18 @@ static void OHOS_Window_HandleIdAssigned(_THIS, const SDL_Event *event)
     data->ohos_window_id = (int32_t)(intptr_t)event->user.data1;
 }
 
+static void OHOS_Window_HandleWillClose(_THIS, const SDL_Event *event)
+{
+    SDL_Window *window = NULL;
+
+    window = SDL_GetWindowFromID(event->user.windowID);
+    if (window == NULL) {
+        return;
+    }
+
+    SDL_SendWindowEvent(window, SDL_WINDOWEVENT_CLOSE, 0, 0);
+}
+
 void OHOS_Window_HandleEvent(_THIS, const SDL_Event *event)
 {
     if (event == NULL) {
@@ -548,6 +563,9 @@ void OHOS_Window_HandleEvent(_THIS, const SDL_Event *event)
         break;
     case OHOS_WINDOW_EVENT_ID_ASSIGNED:
         OHOS_Window_HandleIdAssigned(_this, event);
+        break;
+    case OHOS_WINDOW_EVENT_WILL_CLOSE:
+        OHOS_Window_HandleWillClose(_this, event);
         break;
     default:
         break;
