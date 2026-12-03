@@ -25,16 +25,18 @@
 
 #include "SDL_ohoswindow.h"
 
-#include "../../core/ohos/SDL_ohos.h"
-#include "../../events/SDL_windowevents_c.h"
-#include "SDL_ohosvideo.h"
-
 #include <multimedia/image_framework/image/pixelmap_native.h>
 #include <window_manager/oh_window_comm.h>
 #include <window_manager/oh_window.h>
+
 #ifdef SDL_VIDEO_OPENGL_EGL
 #include "../SDL_egl_c.h"
 #endif
+#include "../../events/SDL_windowevents_c.h"
+#include "../../events/SDL_keyboard_c.h"
+
+#include "../../core/ohos/SDL_ohos.h"
+#include "SDL_ohosvideo.h"
 
 int OHOS_CreateWindow(_THIS, SDL_Window *window)
 {
@@ -240,6 +242,12 @@ void OHOS_SetWindowFullscreen(_THIS, SDL_Window *window, SDL_VideoDisplay *displ
     (void)_this;
     (void)display;
 
+    if ((window->flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) == SDL_WINDOW_FULLSCREEN) {
+        /* The OHOS platform currently does not have a dedicated mechanism for full-screen mode. Here, it is directly forwarded to become a borderless full-screen. */        
+        SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        return;
+    }
+
     OHOS_Window_SetFullscreen(window->id, fullscreen);
 }
 
@@ -387,9 +395,9 @@ static void OHOS_Window_HandleFocusChanged(_THIS, const SDL_Event *event)
     }
 
     if ((SDL_bool)(intptr_t)event->user.data1) {
-        SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);
+        SDL_SetKeyboardFocus(window);
     } else {
-        SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);
+        SDL_SetKeyboardFocus(NULL);
     }
 }
 

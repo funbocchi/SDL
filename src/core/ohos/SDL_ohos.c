@@ -23,15 +23,6 @@
 
 #include "SDL_ohos.h"
 #include <stdio.h>
-/* Temporary diagnostics: records how far the startup sequence gets. */
-static void OHOS_Trace(const char *message)
-{
-    FILE *file = fopen("/data/storage/el2/base/files/sdl_trace.txt", "a");
-    if (file != NULL) {
-        fprintf(file, "%s\n", message);
-        fclose(file);
-    }
-}
 
 
 #include <napi/native_api.h>
@@ -603,7 +594,6 @@ static void OHOS_Node_OnNodeEvent(ArkUI_NodeEvent *event)
 static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id)
 {
     int32_t result;
-    OHOS_Trace("register-events");
     void *user_data = (void *)(intptr_t)sdl_window_id;
 
     result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_TOUCH_EVENT, user_data, OHOS_Node_OnTouchEvent);
@@ -2254,7 +2244,6 @@ static void *OHOS_StartMainThread(void *unused)
 
     (void)unused;
 
-    OHOS_Trace("thread-enter");
     SDL_SetMainReady();
 
     handle = dlopen(g_ohos_app_library, RTLD_NOW | RTLD_LOCAL);
@@ -2264,7 +2253,6 @@ static void *OHOS_StartMainThread(void *unused)
         g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
-    OHOS_Trace("dlopen-ok");
 
     p_main = (SDL_main_func)dlsym(handle, "SDL_main");
     if (!p_main) {
@@ -2274,12 +2262,8 @@ static void *OHOS_StartMainThread(void *unused)
         g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
-    OHOS_Trace("dlsym-ok");
-
-    OHOS_Trace("before-main");
     p_main(1, argv);
     dlclose(handle);
-    OHOS_Trace("after-main");
     g_ohos_app_started = SDL_FALSE;
     return NULL;
 }
@@ -2403,13 +2387,10 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_
     napi_value argv[2] = { NULL, NULL };
     napi_value retval = NULL;
 
-    OHOS_Trace("stage-create-enter");
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     napi_create_reference(env, argv[1], 1, &g_ohos_window_stage_ref);
     OHOS_JS_Window_Init(env, NULL);
-    OHOS_Trace("stage-create-tsf");
     OHOS_Main_StartApp();
-    OHOS_Trace("stage-create-started");
     OHOS_Tool_CursorSelfTest();
     napi_get_undefined(env, &retval);
     return retval;

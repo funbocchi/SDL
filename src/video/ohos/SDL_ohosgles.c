@@ -28,6 +28,7 @@
 #include "../SDL_egl_c.h"
 #include "SDL_ohoswindow.h"
 #include "../../core/ohos/SDL_ohos.h"
+#include "../../events/SDL_windowevents_c.h"
 
 /* GL context table */
 
@@ -125,6 +126,9 @@ static void OHOS_GL_HandleSurfaceChanged(_THIS, const SDL_Event *event)
 {
     SDL_Window *window = NULL;
     SDL_WindowData *data = NULL;
+    int new_w;
+    int new_h;
+    SDL_Rect bounds = { 0, 0, 0, 0 };
 
     window = SDL_GetWindowFromID(event->user.windowID);
     if (window == NULL) {
@@ -134,8 +138,27 @@ static void OHOS_GL_HandleSurfaceChanged(_THIS, const SDL_Event *event)
     if (data == NULL) {
         return;
     }
-    data->drawable_width = (int)(uintptr_t)event->user.data1;
-    data->drawable_height = (int)(uintptr_t)event->user.data2;
+
+    new_w = (int)(uintptr_t)event->user.data1;
+    new_h = (int)(uintptr_t)event->user.data2;
+
+    SDL_GetDisplayBounds(SDL_GetWindowDisplayIndex(window), &bounds);
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS surface changed: window=%dx%d new=%dx%d bounds=%dx%d",
+                 window->w, window->h, new_w, new_h, bounds.w, bounds.h);
+
+    /* A surface cannot be larger than the display it is on, so such a report comes
+       from a layout that has not settled yet and must not resize the window. */
+    if (new_w > 0 && new_h > 0 &&
+        (bounds.w <= 0 || new_w <= bounds.w) &&
+        (bounds.h <= 0 || new_h <= bounds.h)) {
+        data->drawable_width = new_w;
+        data->drawable_height = new_h;
+
+        if (window->w != new_w || window->h != new_h) {
+            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, new_w, new_h);
+        }
+    }
+
     if (SDL_GL_GetCurrentWindow() != window) {
         return;
     }
