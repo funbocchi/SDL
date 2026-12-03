@@ -58,6 +58,10 @@
 #include "n3ds/SDL_rwopsromfs.h"
 #endif /* __3DS__ */
 
+#ifdef __OHOS__
+#include "ohos/SDL_rwopsohos.h"
+#endif /* __OHOS__ */
+
 #ifdef __ANDROID__
 #include "../core/android/SDL_android.h"
 #include "SDL_system.h"
