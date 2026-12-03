@@ -41,9 +41,10 @@ typedef enum
 
 typedef enum OHOS_MouseEventCode
 {
-    OHOS_MOUSE_EVENT_MOVE = 0,   /* data1 = {x, y}, data2 = {dx, dy} */
-    OHOS_MOUSE_EVENT_BUTTON,     /* data1 = button, data2 = state */
-    OHOS_MOUSE_EVENT_CANCEL      /* no payload, every pressed button is released */
+    OHOS_MOUSE_EVENT_MOVE = 0,
+    OHOS_MOUSE_EVENT_BUTTON,
+    OHOS_MOUSE_EVENT_CANCEL,
+    OHOS_MOUSE_EVENT_AXIS
 } OHOS_MouseEventCode;
 
 /* Packs two floats into one pointer-sized slot; only valid where void * is 64 bits. */

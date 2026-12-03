@@ -22,6 +22,17 @@
 #include "../../SDL_internal.h"
 
 #include "SDL_ohos.h"
+#include <stdio.h>
+/* Temporary diagnostics: records how far the startup sequence gets. */
+static void OHOS_Trace(const char *message)
+{
+    FILE *file = fopen("/data/storage/el2/base/files/sdl_trace.txt", "a");
+    if (file != NULL) {
+        fprintf(file, "%s\n", message);
+        fclose(file);
+    }
+}
+
 
 #include <napi/native_api.h>
 #include <multimedia/image_framework/image/pixelmap_native.h>
@@ -57,6 +68,10 @@
 #define OHOS_WINDOW_CREATE_TIMEOUT   5000
 #define OHOS_WINDOW_SUBWINDOW_TITLE "default_title"
 #define OHOS_WINDOW_SUBWINDOW_NAME  "sdl2_default"
+
+/* The axis value is converted to pixels first, and SDL counts notches, so it has to be
+   divided by the amount of pixels that make up a single notch. */
+#define OHOS_WHEEL_PIXELS_PER_NOTCH 12.0f
 
 typedef enum
 {
@@ -330,9 +345,73 @@ static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
 
 /* Node tools */
 
+static void OHOS_Node_OnAxis(ArkUI_NodeEvent *event)
+{
+    ArkUI_UIInputEvent *input_event = NULL;
+    Uint32 sdl_window_id = 0;
+    int32_t type = 0;
+    int32_t tool_type = 0;
+    int32_t action = 0;
+    OHOS_FloatPair axis;
+    SDL_Event sdl_event;
+    double x = 0.0f, y = 0.0f;
+
+
+    input_event = OH_ArkUI_NodeEvent_GetInputEvent(event);
+    /* Filter non-axis-type events */
+    if (OH_ArkUI_UIInputEvent_GetType(input_event) != ARKUI_UIINPUTEVENT_TYPE_AXIS) {
+        return;
+    }
+
+    sdl_window_id = (Uint32)(uintptr_t)OH_ArkUI_NodeEvent_GetUserData(event);
+    /* Filter out invalid events */
+    if (sdl_window_id == 0) {
+        return;
+    }
+
+    action = OH_ArkUI_AxisEvent_GetAxisAction(input_event);
+    if (action != UI_AXIS_EVENT_ACTION_UPDATE && action != UI_AXIS_EVENT_ACTION_BEGIN) {
+        return;
+    }
+
+    if (OH_ArkUI_AxisEvent_HasAxis(input_event, UI_AXIS_TYPE_PINCH_AXIS)) {
+        /* Analyze pinch axis events */
+        OH_ArkUI_AxisEvent_GetPinchAxisScaleValue(input_event);
+    }
+    if (OH_ArkUI_AxisEvent_HasAxis(input_event, UI_AXIS_TYPE_HORIZONTAL_AXIS)) {
+        x = OH_ArkUI_AxisEvent_GetHorizontalAxisValue(input_event);
+    }
+    if (OH_ArkUI_AxisEvent_HasAxis(input_event, UI_AXIS_TYPE_VERTICAL_AXIS)) {
+        y = -OH_ArkUI_AxisEvent_GetVerticalAxisValue(input_event);
+    }
+
+    tool_type = OH_ArkUI_UIInputEvent_GetToolType(input_event);
+    if (tool_type == UI_INPUT_EVENT_TOOL_TYPE_MOUSE) {
+        int32_t step = OH_ArkUI_AxisEvent_GetScrollStep(input_event);
+        if (step > 0) {
+            x *= step;
+            y *= step;
+        }
+    } else if (tool_type == UI_INPUT_EVENT_TOOL_TYPE_TOUCHPAD) {
+        /* The relevant analysis and processing when the event source is the touchpad. */
+    }
+    /* pixels -> notches; SDL reports positive values when scrolling away from the user */
+    x /= OHOS_WHEEL_PIXELS_PER_NOTCH;
+    y /= OHOS_WHEEL_PIXELS_PER_NOTCH;
+
+    axis.f[0] = (float)x;
+    axis.f[1] = (float)y;
+
+    SDL_zero(sdl_event);
+    sdl_event.type = OHOS_EVENT_MOUSE;
+    sdl_event.user.windowID = sdl_window_id;
+    sdl_event.user.code = OHOS_MOUSE_EVENT_AXIS;
+    sdl_event.user.data1 = (void *)(intptr_t)axis.u;
+    OHOS_EventQueue_Post(&sdl_event);
+}
+
 static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
 {
-    SDL_LogError(SDL_LOG_CATEGORY_INPUT, "OHOS node mouse event");
     ArkUI_UIInputEvent *input_event;
     OHOS_FloatPair position, delta;
     SDL_Event sdl_event;
@@ -424,6 +503,9 @@ static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event)
     if (key_code == ARKUI_KEYCODE_UNKNOWN) {
         return;
     }
+    /* Capture keyboard input to prevent other locations from responding again. */
+    OH_ArkUI_KeyEvent_SetConsumed(input_event, true);
+    OH_ArkUI_KeyEvent_StopPropagation(input_event, true);
 
     SDL_zero(sdl_event);
     sdl_event.type = OHOS_EVENT_KEYBOARD;
@@ -511,9 +593,17 @@ static void OHOS_Node_OnBlur(ArkUI_NodeEvent *event)
     OHOS_Node_PushFocusEvent(event, SDL_FALSE);
 }
 
+static void OHOS_Node_OnNodeEvent(ArkUI_NodeEvent *event)
+{
+    if (OH_ArkUI_NodeEvent_GetEventType(event) == NODE_ON_AXIS) {
+        OHOS_Node_OnAxis(event);
+    }
+}
+
 static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id)
 {
     int32_t result;
+    OHOS_Trace("register-events");
     void *user_data = (void *)(intptr_t)sdl_window_id;
 
     result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_TOUCH_EVENT, user_data, OHOS_Node_OnTouchEvent);
@@ -540,6 +630,21 @@ static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_BLUR failed (%d)", (int)result);
     }
+
+    // Currently, this set of interfaces does not support the NODE_ON_AXIS event, and callback registration needs to be completed using the old ArkUI_NativeNodeAPI_1
+    // result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_AXIS, user_data, OHOS_Node_OnAxis);
+    // if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+    //     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: OHOS_Node_OnAxis failed (%d)", (int)result);
+    // }
+
+    /* After the subsequent SDK update, the interface channel for registering general node events will be restored. */
+    OHOS_Tool_EnsureNodeApi();
+    result = node_api->registerNodeEvent(node, NODE_ON_AXIS, 0, user_data);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_AXIS failed (%d)", (int)result);
+    } else {
+        node_api->addNodeEventReceiver(node, OHOS_Node_OnNodeEvent);
+    }
 }
 
 static ArkUI_NodeHandle OHOS_Node_CreateXComponentWithSurfaceHolder(uint32_t sdl_window_id)
@@ -549,6 +654,8 @@ static ArkUI_NodeHandle OHOS_Node_CreateXComponentWithSurfaceHolder(uint32_t sdl
     OH_ArkUI_SurfaceHolder *holder = NULL;
     ArkUI_NumberValue percent[] = { { .f32 = 1.0f } };
     ArkUI_AttributeItem percent_item = { percent, 1 };
+    ArkUI_NumberValue focus_value[] = { { .i32 = 1 } };
+    ArkUI_AttributeItem focus_item = { focus_value, 1 };
     ArkUI_AttributeItem id_item = { NULL };
     char id_buf[32];
 
@@ -560,6 +667,10 @@ static ArkUI_NodeHandle OHOS_Node_CreateXComponentWithSurfaceHolder(uint32_t sdl
     node_api->setAttribute(xcomponent, NODE_WIDTH_PERCENT, &percent_item);
     node_api->setAttribute(xcomponent, NODE_HEIGHT_PERCENT, &percent_item);
     node_api->setAttribute(xcomponent, NODE_XCOMPONENT_ID, &id_item);
+    /* Keyboard events only reach a focused node, so make the surface focusable by design
+       and let a click hand it the focus as well. */
+    node_api->setAttribute(xcomponent, NODE_FOCUSABLE, &focus_item);
+    node_api->setAttribute(xcomponent, NODE_FOCUS_ON_TOUCH, &focus_item);
     holder = OH_ArkUI_SurfaceHolder_Create(xcomponent);
     callback = OH_ArkUI_SurfaceCallback_Create();
     OH_ArkUI_SurfaceHolder_SetUserData(holder, (void *)(intptr_t)sdl_window_id);
@@ -604,6 +715,9 @@ static void OHOS_NodeContent_OnEvent(ArkUI_NodeContentEvent *event)
     SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: add %p to %p -> %d",
                 (void *)node, (void *)node_content,
                 (int)OH_ArkUI_NodeContent_AddNode(node_content, node));
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: focus request -> %d",
+                (int)OH_ArkUI_FocusRequest(node));
 }
 
 /* JS thread-related processing interfaces */
@@ -1674,6 +1788,15 @@ static void OHOS_JS_App_TerminateQuit(napi_env env)
 
 /* SDL thread-related processing interfaces */
 
+void OHOS_App_Terminate(void)
+{
+    if (g_ohos_app_terminate_tsf == NULL) {
+        return;
+    }
+
+    napi_call_threadsafe_function(g_ohos_app_terminate_tsf, NULL, napi_tsfn_nonblocking);
+}
+
 int OHOS_Window_Create(Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y, SDL_bool resizable)
 {
     SDL_sem *sem = NULL;
@@ -1722,15 +1845,6 @@ void OHOS_Window_Destroy(Uint32 sdl_window_id)
     request->cmd = OHOS_WINDOW_CMD_DESTROY;
     request->sdl_window_id = sdl_window_id;
     napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
-}
-
-void OHOS_App_Terminate(void)
-{
-    if (g_ohos_app_terminate_tsf == NULL) {
-        return;
-    }
-
-    napi_call_threadsafe_function(g_ohos_app_terminate_tsf, NULL, napi_tsfn_nonblocking);
 }
 
 void OHOS_Window_ResetMainWindowId(void)
@@ -2140,6 +2254,7 @@ static void *OHOS_StartMainThread(void *unused)
 
     (void)unused;
 
+    OHOS_Trace("thread-enter");
     SDL_SetMainReady();
 
     handle = dlopen(g_ohos_app_library, RTLD_NOW | RTLD_LOCAL);
@@ -2149,6 +2264,7 @@ static void *OHOS_StartMainThread(void *unused)
         g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
+    OHOS_Trace("dlopen-ok");
 
     p_main = (SDL_main_func)dlsym(handle, "SDL_main");
     if (!p_main) {
@@ -2158,9 +2274,12 @@ static void *OHOS_StartMainThread(void *unused)
         g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
+    OHOS_Trace("dlsym-ok");
 
+    OHOS_Trace("before-main");
     p_main(1, argv);
     dlclose(handle);
+    OHOS_Trace("after-main");
     g_ohos_app_started = SDL_FALSE;
     return NULL;
 }
@@ -2284,10 +2403,13 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_
     napi_value argv[2] = { NULL, NULL };
     napi_value retval = NULL;
 
+    OHOS_Trace("stage-create-enter");
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     napi_create_reference(env, argv[1], 1, &g_ohos_window_stage_ref);
     OHOS_JS_Window_Init(env, NULL);
+    OHOS_Trace("stage-create-tsf");
     OHOS_Main_StartApp();
+    OHOS_Trace("stage-create-started");
     OHOS_Tool_CursorSelfTest();
     napi_get_undefined(env, &retval);
     return retval;

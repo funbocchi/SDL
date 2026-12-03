@@ -390,6 +390,23 @@ static void OHOS_Mouse_HandleCancel(_THIS, const SDL_Event *event)
     }
 }
 
+static void OHOS_Mouse_HandleAxis(_THIS, const SDL_Event *event)
+{
+    SDL_Window *window;
+    OHOS_FloatPair payload;
+
+    (void)_this;
+
+    window = SDL_GetWindowFromID(event->user.windowID);
+    if (window == NULL) {
+        return;
+    }
+
+    payload.u = (Uint64)(intptr_t)event->user.data1;
+
+    SDL_SendMouseWheel(window, 0, payload.f[0], payload.f[1], SDL_MOUSEWHEEL_NORMAL);
+}
+
 void OHOS_Mouse_HandleEvent(_THIS, const SDL_Event *event)
 {
     if (event == NULL) {
@@ -402,6 +419,9 @@ void OHOS_Mouse_HandleEvent(_THIS, const SDL_Event *event)
         break;
     case OHOS_MOUSE_EVENT_BUTTON:
         OHOS_Mouse_HandleButton(_this, event);
+        break;
+    case OHOS_MOUSE_EVENT_AXIS:
+        OHOS_Mouse_HandleAxis(_this, event);
         break;
     case OHOS_MOUSE_EVENT_CANCEL:
         OHOS_Mouse_HandleCancel(_this, event);
