@@ -39,6 +39,7 @@ typedef struct
     int        drawable_width;   /* drawable size reported by SURFACE_CHANGED */
     int        drawable_height;
     int32_t    ohos_window_id;   /* OHOS window id, 0 until ID_ASSIGNED arrives */
+    float      display_density;  /* physical pixels per vp of the display the window is on */
 
 #ifdef SDL_VIDEO_OPENGL_EGL
     EGLSurface egl_pbuffer;      /* out-of-window rendering target */
