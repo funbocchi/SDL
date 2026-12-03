@@ -204,6 +204,13 @@ static int OHOS_VideoInit(_THIS)
     }
     SDL_SetHint(SDL_HINT_VIDEO_HIGHDPI_DISABLED, "1");
 
+    {
+        float vpr = 0.0f;
+        float dp = 0.0f;
+        OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(&vpr);
+        OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(&dp);
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS display: virtualPixelRatio=%.4f densityPixels=%.4f", vpr, dp);
+    }
     OH_NativeDisplayManager_DestroyAllDisplays(all_displays);
     all_displays = NULL;
 
@@ -212,7 +219,8 @@ static int OHOS_VideoInit(_THIS)
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "%s", SDL_GetError());
     }
 
-    OHOS_Event_Register();
+    OHOS_InitEvents();
+    OHOS_Window_ResetMainWindowId();
 
     OHOS_MouseInit();
 
@@ -240,7 +248,7 @@ static void OHOS_VideoQuit(_THIS)
         }
     }
 
-    /* TODO: 注销显示变化监听器 */
+    /* TODO: Unregister the change listener */
 
     if (video_data) {
         char byte = 0;
@@ -248,6 +256,9 @@ static void OHOS_VideoQuit(_THIS)
         if (video_data->events_ready && video_data->wake_write >= 0) {
             (void)write(video_data->wake_write, &byte, 1);
         }
+        /* Notice of Ability Closure */
+        OHOS_QuitEvents();
+
         video_data->events_ready = SDL_FALSE;
         if (video_data->wake_fd >= 0) {
             close(video_data->wake_fd);
@@ -259,6 +270,7 @@ static void OHOS_VideoQuit(_THIS)
         }
         SDL_free(video_data);
     }
+    OHOS_App_Terminate();
     _this->driverdata = NULL;
 }
 
