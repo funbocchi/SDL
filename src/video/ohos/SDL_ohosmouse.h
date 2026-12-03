@@ -39,6 +39,7 @@ extern int         OHOS_ShowCursor(SDL_Cursor *cursor);
 extern void        OHOS_MoveCursor(SDL_Cursor *cursor);
 extern void        OHOS_FreeCursor(SDL_Cursor *cursor);
 extern void        OHOS_WarpMouse(SDL_Window *window, int x, int y);
+extern void        OHOS_RestorePointer(void);
 extern int         OHOS_WarpMouseGlobal(int x, int y);
 extern int         OHOS_SetRelativeMouseMode(SDL_bool enabled);
 extern int         OHOS_CaptureMouse(SDL_Window *window);
