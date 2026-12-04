@@ -101,6 +101,11 @@ typedef struct SDL_RWops
         {
             void *asset;
         } androidio;
+#elif defined(__OHOS__)
+        struct
+        {
+            void *rawfile;
+        } ohosio;
 #elif defined(__WIN32__) || defined(__GDK__)
         struct
         {
