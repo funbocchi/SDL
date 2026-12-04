@@ -47,6 +47,7 @@ extern "C" {
 #define SDL_RWOPS_JNIFILE   3U  /**< Android asset */
 #define SDL_RWOPS_MEMORY    4U  /**< Memory stream */
 #define SDL_RWOPS_MEMORY_RO 5U  /**< Read-Only memory stream */
+#define SDL_RWOPS_OHOSFILE  6U  /**< OHOS rawfile */
 
 /**
  * This is the read/write operation structure -- very basic.
