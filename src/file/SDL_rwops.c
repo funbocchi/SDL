@@ -660,7 +660,7 @@ if (file[0] == '/') {
     rwops->read = OHOS_ResourceManager_FileRead;
     rwops->write = OHOS_ResourceManager_FileWrite;
     rwops->close = OHOS_ResourceManager_FileClose;
-    rwops->type = SDL_RWOPS_OHOSRAWFILE;
+    rwops->type = SDL_RWOPS_OHOSFILE;
 #elif defined(__WIN32__) || defined(__GDK__)
     rwops = SDL_AllocRW();
     if (!rwops) {
