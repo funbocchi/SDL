@@ -5,7 +5,7 @@ import { getArkTSFactories } from "../common/SDLArkTSFactories";
 
 export default class SDLAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    native.handleAbilityOnCreate(this, want, launchParam, '', getArkTSFactories());
+    native.handleAbilityOnCreate(this, want, launchParam, this.context.resourceManager, getArkTSFactories());
   }
   onWindowStageCreate(windowStage: window.WindowStage): void {
     native.handleAbilityOnWindowStageCreate(this, windowStage);

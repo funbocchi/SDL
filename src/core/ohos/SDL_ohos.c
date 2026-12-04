@@ -22,7 +22,10 @@
 #include "../../SDL_internal.h"
 
 #include "SDL_ohos.h"
+
 #include <stdio.h>
+#include <dlfcn.h>
+#include <pthread.h>
 
 
 #include <napi/native_api.h>
@@ -35,28 +38,29 @@
 #include <ace/xcomponent/native_interface_xcomponent.h>
 #include <window_manager/oh_window_comm.h>
 #include <window_manager/oh_window.h>
-#include "../../video/ohos/SDL_ohosmouse.h"
-#include "../../video/ohos/SDL_ohosevents.h"
+#include <rawfile/raw_file_manager.h>
 
 #include "SDL_system.h"
 #include "SDL_mutex.h"
 #include "SDL_events.h"
 #include "SDL_main.h"
 #include "../../events/SDL_events_c.h"
-
-#include <dlfcn.h>
-#include <pthread.h>
+#include "../../video/ohos/SDL_ohosmouse.h"
+#include "../../video/ohos/SDL_ohosevents.h"
 
 #include "../../video/ohos/SDL_ohosevents.h"
 
-#define OHOS_ARGS_REQUIRED   1
-#define OHOS_ARGS_MAX        4
-#define OHOS_ARG_ABILITY     0
-#define OHOS_ARG_APP_LIBRARY 1
-#define OHOS_ARG_PAGE_NAME   2
-#define OHOS_ARG_I18N        3
+#define OHOS_ARGS_ONCREATE_REQUIRED   5
+#define OHOS_ARGS_ONCREATE_MAX        6
+#define OHOS_ARG_ONCREATE_ABILITY     0
+#define OHOS_ARG_ONCREATE_WANT        1
+#define OHOS_ARG_ONCREATE_LAUNCH      2
+#define OHOS_ARG_ONCREATE_RESMGR      3
+#define OHOS_ARG_ONCREATE_FACTORIES   4
+#define OHOS_ARG_ONCREATE_APP_LIB     5
 
 #define OHOS_WINDOW_CREATE_TIMEOUT   5000
+#define OHOS_APP_LIBRARY_DEFAULT    "libmain.so"
 #define OHOS_WINDOW_SUBWINDOW_TITLE "default_title"
 #define OHOS_WINDOW_SUBWINDOW_NAME  "sdl2_default"
 
@@ -131,6 +135,7 @@ typedef struct OHOS_WindowEventQ
 
     struct OHOS_WindowEventQ   *next;
 } OHOS_WindowEventQ;
+
 static OHOS_WindowEventQ       *g_ohos_window_event_queues = NULL;
 
 static OHOS_WindowEventQ *OHOS_WindowEventQueue_Create(Uint32 sdl_window_id)
@@ -718,6 +723,8 @@ static napi_ref                 g_ohos_i18n_ref =           NULL;
 static napi_ref                 g_ohos_window_stage_ref =   NULL;
 static napi_ref                 g_ohos_local_storage_factory_ref = NULL;
 static Uint32                   g_ohos_main_window_id =     0;
+
+static NativeResourceManager   *g_ohos_resource_manager = NULL;
 
 static napi_threadsafe_function g_ohos_window_request_tsf = NULL;
 static napi_threadsafe_function g_ohos_app_terminate_tsf = NULL;
@@ -2318,42 +2325,64 @@ static void OHOS_JS_App_TerminateInit(napi_env env, napi_value ability)
                                     &g_ohos_app_terminate_tsf);
 }
 
+/* Absolute path of the application's internal (read/write) storage. */
+const char *SDL_OHOSGetInternalStoragePath(void)
+{
+    return NULL;
+}
+
 /* Register related interfaces and bind UIAbility lifecycle callback functions. */
 
 static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_info info)
 {
-    size_t argc = 5;
-    napi_value argv[5] = { NULL, NULL, NULL, NULL, NULL };
+    size_t argc = OHOS_ARGS_ONCREATE_MAX;
+    napi_value argv[OHOS_ARGS_ONCREATE_MAX] = { NULL };
     napi_value retval = NULL;
-    char buf[sizeof(g_ohos_app_library)];
 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-
-    if (argc >= 1 && argv[0] != NULL) {
-        OHOS_JS_App_TerminateInit(env, argv[0]);
+    if (argc < OHOS_ARGS_ONCREATE_REQUIRED || argc > OHOS_ARGS_ONCREATE_MAX) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, 
+                    "handleAbilityOnCreate: expected %d to %d arguments, got %zu",
+                    OHOS_ARGS_ONCREATE_REQUIRED, OHOS_ARGS_ONCREATE_MAX, argc);
+        napi_get_undefined(env, &retval);
+        return retval;
     }
 
-    SDL_strlcpy(buf, "libmain.so", sizeof(buf));
-    if (argc >= 4) {
-        size_t copied = 0;
+    OHOS_JS_App_TerminateInit(env, argv[OHOS_ARG_ONCREATE_ABILITY]);
 
-        if (napi_get_value_string_utf8(env, argv[3], buf, sizeof(buf), &copied) != napi_ok || copied == 0) {
-            SDL_strlcpy(buf, "libmain.so", sizeof(buf));
+    if (argv[OHOS_ARG_ONCREATE_RESMGR] != NULL) {
+        g_ohos_resource_manager = OH_ResourceManager_InitNativeResourceManager(env, argv[OHOS_ARG_ONCREATE_RESMGR]);
+        if (g_ohos_resource_manager == NULL) {
+            // TODO: Exit directly when parameters are invalid.
         }
+    } else {
+        // TODO: Exit directly when parameters are invalid. 
     }
-    SDL_strlcpy(g_ohos_app_library, buf, sizeof(g_ohos_app_library));
 
-    if (argc >= 5) {
+    if (argv[OHOS_ARG_ONCREATE_FACTORIES] != NULL) {
         napi_value module = NULL;
         napi_value factory = NULL;
 
-        if (napi_get_named_property(env, argv[4], "LocalStorage", &module) == napi_ok && module != NULL &&
-            napi_get_named_property(env, module, "makeNewLocalStorage", &factory) == napi_ok && factory != NULL) {
-            if (g_ohos_local_storage_factory_ref != NULL) {
-                napi_delete_reference(env, g_ohos_local_storage_factory_ref);
-            }
+        if (napi_get_named_property(env, argv[OHOS_ARG_ONCREATE_FACTORIES], "LocalStorage", &module) != napi_ok ||
+            module == NULL || napi_get_named_property(env, module, "makeNewLocalStorage", &factory) != napi_ok ||
+            factory == NULL) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "handleAbilityOnCreate: the LocalStorage factory is missing");
+        } else {
             napi_create_reference(env, factory, 1, &g_ohos_local_storage_factory_ref);
         }
+    }
+
+    if (argv[OHOS_ARG_ONCREATE_APP_LIB] != NULL) {
+        size_t copied = 0;
+        if(napi_get_value_string_utf8(env, 
+                                      argv[OHOS_ARG_ONCREATE_APP_LIB], 
+                                      g_ohos_app_library, sizeof(g_ohos_app_library), 
+                                      &copied) != napi_ok || 
+           copied == 0) {
+            SDL_strlcpy(g_ohos_app_library, OHOS_APP_LIBRARY_DEFAULT, sizeof(g_ohos_app_library));
+        }
+    } else {
+        SDL_strlcpy(g_ohos_app_library, OHOS_APP_LIBRARY_DEFAULT, sizeof(g_ohos_app_library));
     }
 
     napi_get_undefined(env, &retval);
@@ -2578,10 +2607,15 @@ static napi_value OHOS_Napi_HandleAbilityOnDestroy(napi_env env, napi_callback_i
 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
 
+    if (g_ohos_resource_manager != NULL) {
+        OH_ResourceManager_ReleaseNativeResourceManager(g_ohos_resource_manager);
+        g_ohos_resource_manager = NULL;
+    }
     if (g_ohos_local_storage_factory_ref != NULL) {
         napi_delete_reference(env, g_ohos_local_storage_factory_ref);
         g_ohos_local_storage_factory_ref = NULL;
     }
+    SDL_zero(g_ohos_app_library);
 
     OHOS_JS_App_TerminateQuit(env);
     OHOS_RestorePointer();

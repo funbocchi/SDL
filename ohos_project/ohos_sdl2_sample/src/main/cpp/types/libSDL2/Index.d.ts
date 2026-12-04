@@ -1,13 +1,17 @@
 import { AbilityConstant, Configuration, UIAbility, Want } from '@kit.AbilityKit';
 import { NodeContent, window } from '@kit.ArkUI';
+import { resourceManager } from '@kit.LocalizationKit';
 
 /**
  * Ability lifecycle, forwarded to the native side, which creates and drives the SDL
  * window for it. The names follow the UIAbility callbacks one to one.
+ *
+ * `resMgr` gives the native layer access to the resources packed inside the HAP.
+ * `appLibrary` is optional and defaults to "libmain.so".
  */
 export const handleAbilityOnCreate: (ability: UIAbility, want: Want,
-  launchParam: AbilityConstant.LaunchParam, appLibrary?: string,
-  arkTSFactories?: Record<string, object>) => void;
+  launchParam: AbilityConstant.LaunchParam, resMgr: resourceManager.ResourceManager,
+  arkTSFactories: Record<string, object>, appLibrary?: string) => void;
 
 export const handleAbilityOnWindowStageCreate: (ability: UIAbility,
   windowStage: window.WindowStage) => void;
