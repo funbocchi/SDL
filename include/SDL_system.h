@@ -471,6 +471,31 @@ extern DECLSPEC int SDLCALL SDL_AndroidSendMessage(Uint32 command, int param);
 
 #endif /* __ANDROID__ */
 
+/* Platform specific functions for OHOS */
+#ifdef __OHOS__
+
+/**
+ * Get the path used for internal storage for this application.
+ *
+ * This path is unique to your application and cannot be written to by other
+ * applications.
+ *
+ * Your internal storage path is typically:
+ * `/data/storage/el2/base/files`.
+ *
+ * \returns the path used for internal storage or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \since This function is available since SDL 2.34.0.
+ */
+extern DECLSPEC const char * SDLCALL SDL_OHOSGetInternalStoragePath(void);
+
+extern DECLSPEC int SDLCALL SDL_OHOSGetExternalStorageState(void);
+
+extern DECLSPEC const char * SDLCALL SDL_OHOSGetExternalStoragePath(void);
+
+#endif /* __OHOS__ */
+
 /* Platform specific functions for WinRT */
 #ifdef __WINRT__
 
