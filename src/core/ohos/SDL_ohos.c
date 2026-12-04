@@ -39,6 +39,7 @@
 #include <window_manager/oh_window_comm.h>
 #include <window_manager/oh_window.h>
 #include <rawfile/raw_file_manager.h>
+#include <AbilityKit/ability_runtime/application_context.h>
 
 #include "SDL_system.h"
 #include "SDL_mutex.h"
@@ -2325,10 +2326,41 @@ static void OHOS_JS_App_TerminateInit(napi_env env, napi_value ability)
                                     &g_ohos_app_terminate_tsf);
 }
 
-/* Absolute path of the application's internal (read/write) storage. */
 const char *SDL_OHOSGetInternalStoragePath(void)
 {
-    return NULL;
+    static char *s_ohos_internal_storage_path = NULL;
+
+    if (s_ohos_internal_storage_path == NULL) {
+        char *path = NULL;
+        size_t slen = 128;
+        int32_t writelen = 0;
+
+        while (true) {
+            void *ptr = SDL_realloc(path, slen + 1);
+            AbilityRuntime_ErrorCode error_code;
+            if (ptr == NULL) {
+                SDL_free(path);
+                SDL_OutOfMemory();
+                return NULL;
+            }
+            path = (char *)ptr;
+            error_code = OH_AbilityRuntime_ApplicationContextGetFilesDir(path, slen, &writelen);
+            if (error_code == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+                break;
+            } else if (error_code != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
+                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int)error_code);
+                SDL_free(path);
+                return NULL;
+            }
+            slen *= 2;
+        }
+
+        s_ohos_internal_storage_path = (char *)SDL_realloc(path, SDL_strlen(path) + 1);
+        if (s_ohos_internal_storage_path == NULL) {
+            s_ohos_internal_storage_path = path;
+        }
+    }
+    return s_ohos_internal_storage_path;
 }
 
 /* Register related interfaces and bind UIAbility lifecycle callback functions. */
