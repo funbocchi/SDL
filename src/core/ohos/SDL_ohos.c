@@ -2363,6 +2363,83 @@ const char *SDL_OHOSGetInternalStoragePath(void)
     return s_ohos_internal_storage_path;
 }
 
+/* SDL_RWops backed by the resources packed inside the HAP. */
+
+int OHOS_ResourceManager_FileOpen(SDL_RWops *ctx, const char *file, const char *mode)
+{
+    RawFile64 *rawfile = NULL;
+
+    if (SDL_strncmp(file, "assets://", 9) == 0) {
+        file += 9;
+    }
+
+    SDL_assert(g_ohos_resource_manager != NULL);
+    SDL_assert(ctx != NULL);
+
+    if (mode && (SDL_strcmp(mode, "r") != 0) && (SDL_strcmp(mode, "rb") != 0)) {
+        return SDL_SetError("RawFile access is read-only");
+    }
+
+    rawfile = OH_ResourceManager_OpenRawFile64(g_ohos_resource_manager, file);
+    if (rawfile == NULL) {
+        return SDL_SetError("Failed to open rawfile");
+    }
+
+    ctx->hidden.ohosio.rawfile = (void *)rawfile;
+    return 0;
+}
+
+Sint64 OHOS_ResourceManager_FileSize(SDL_RWops *ctx)
+{
+    return (Sint64)OH_ResourceManager_GetRawFileSize64((RawFile64 *)ctx->hidden.ohosio.rawfile);
+}
+
+Sint64 OHOS_ResourceManager_FileSeek(SDL_RWops *ctx, Sint64 offset, int whence)
+{
+    if (OH_ResourceManager_SeekRawFile64((RawFile64 *)ctx->hidden.ohosio.rawfile, (int64_t)offset, whence) < 0) {
+        return SDL_SetError("RawFile seek failed");
+    }
+    return (Sint64)OH_ResourceManager_GetRawFileOffset64((RawFile64 *)ctx->hidden.ohosio.rawfile);
+}
+
+size_t OHOS_ResourceManager_FileRead(SDL_RWops *ctx, void *ptr, size_t size, size_t maxnum)
+{
+    RawFile64 *rawfile = (RawFile64 *)ctx->hidden.ohosio.rawfile;
+    size_t total_bytes;
+    size_t bytes;
+
+    total_bytes = size * maxnum;
+    if (size ==0 || maxnum == 0 || (total_bytes / maxnum) != size) {
+        return 0;
+    }
+    bytes = (size_t)OH_ResourceManager_ReadRawFile64(rawfile, ptr, (int64_t)total_bytes);
+
+    if (bytes < total_bytes) {
+        if (OH_ResourceManager_GetRawFileRemainingLength64(rawfile) != 0) {
+            SDL_SetError("RawFile read failed");
+            return 0;
+        }
+    }
+    return bytes / size;
+}
+
+size_t OHOS_ResourceManager_FileWrite(SDL_RWops *ctx, const void *ptr, size_t size, size_t num)
+{
+    (void)ctx;
+    (void)ptr;
+    (void)size;
+    (void)num;
+
+    /* The resources inside the HAP are read only. */
+    return SDL_SetError("Cant't write to a rawfile");
+}
+
+int OHOS_ResourceManager_FileClose(SDL_RWops *ctx)
+{
+    OH_ResourceManager_CloseRawFile64((RawFile64 *)ctx->hidden.ohosio.rawfile);
+    return 0;
+}
+
 /* Register related interfaces and bind UIAbility lifecycle callback functions. */
 
 static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_info info)
