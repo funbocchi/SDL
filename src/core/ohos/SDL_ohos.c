@@ -2341,9 +2341,9 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     if (argc < OHOS_ARGS_ONCREATE_REQUIRED || argc > OHOS_ARGS_ONCREATE_MAX) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, 
-                    "handleAbilityOnCreate: expected %d to %d arguments, got %zu",
-                    OHOS_ARGS_ONCREATE_REQUIRED, OHOS_ARGS_ONCREATE_MAX, argc);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "handleAbilityOnCreate: expected %d to %d arguments, got %zu",
+                     OHOS_ARGS_ONCREATE_REQUIRED, OHOS_ARGS_ONCREATE_MAX, argc);
         napi_get_undefined(env, &retval);
         return retval;
     }
@@ -2374,10 +2374,10 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
 
     if (argv[OHOS_ARG_ONCREATE_APP_LIB] != NULL) {
         size_t copied = 0;
-        if(napi_get_value_string_utf8(env, 
-                                      argv[OHOS_ARG_ONCREATE_APP_LIB], 
-                                      g_ohos_app_library, sizeof(g_ohos_app_library), 
-                                      &copied) != napi_ok || 
+        if (napi_get_value_string_utf8(env,
+                                       argv[OHOS_ARG_ONCREATE_APP_LIB],
+                                       g_ohos_app_library, sizeof(g_ohos_app_library),
+                                       &copied) != napi_ok ||
            copied == 0) {
             SDL_strlcpy(g_ohos_app_library, OHOS_APP_LIBRARY_DEFAULT, sizeof(g_ohos_app_library));
         }
