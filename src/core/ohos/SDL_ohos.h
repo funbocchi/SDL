@@ -89,15 +89,16 @@ typedef enum OHOS_WindowEventCode
 /* Copies the cached system locale, "language_REGION"; safe from any SDL thread. */
 extern void OHOS_Locale_GetPreferredLocales(char *buf, size_t buflen);
 
-/* SDL_Window related operations */
 
-extern int   OHOS_Window_Create          (Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y, SDL_bool resizable);
-extern void  OHOS_Window_Destroy         (Uint32 sdl_window_id);
 /* Terminate the JS-side application (UIAbility) from the SDL thread. */
 extern void  OHOS_App_Terminate          (void);
 /* The SDL window IDs restart with every application start, so the cached main
    window ID must not survive into the next run. */
 extern void  OHOS_Window_ResetMainWindowId(void);
+
+/* SDL_Window related operations */
+extern int   OHOS_Window_Create          (Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y, SDL_bool resizable);
+extern void  OHOS_Window_Destroy         (Uint32 sdl_window_id);
 extern void  OHOS_Window_Show            (Uint32 sdl_window_id);
 extern void  OHOS_Window_Hide            (Uint32 sdl_window_id);
 extern void  OHOS_Window_SetSize         (Uint32 sdl_window_id, int width, int height);
@@ -123,6 +124,14 @@ extern int   OHOS_Window_GetGammaRamp    (Uint32 sdl_window_id, Uint16 *ramp);
 extern void *OHOS_Window_GetICCProfile   (Uint32 sdl_window_id, size_t *size);
 extern void  OHOS_Window_SetMouseRect    (Uint32 sdl_window_id);
 extern int   OHOS_Window_Flash           (Uint32 sdl_window_id, SDL_FlashOperation operation);
+
+extern int    OHOS_ResourceManager_FileOpen  (SDL_RWops *ctx, const char *file, const char *mode);
+extern Sint64 OHOS_ResourceManager_FileSize  (SDL_RWops *ctx);
+extern Sint64 OHOS_ResourceManager_FileSeek  (SDL_RWops *ctx, Sint64 offset, int whence);
+extern size_t OHOS_ResourceManager_FileRead  (SDL_RWops *ctx, void *ptr, size_t size, size_t maxnum);
+extern size_t OHOS_ResourceManager_FileWrite (SDL_RWops *ctx, const void *ptr, size_t size, size_t num);
+extern int    OHOS_ResourceManager_FileClose (SDL_RWops *ctx);
+
 
 /* Ends C function definitions when using C++ */
 #ifdef __cplusplus
