@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "top.roger.sdl2_ohos",
+    "bundleName": "com.roger.sdl2sample",
     "vendor": "funbocchi",
     "versionCode": 1000001,
     "versionName": "0.0.1",
