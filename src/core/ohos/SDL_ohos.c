@@ -27,7 +27,6 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
-
 #include <napi/native_api.h>
 #include <multimedia/image_framework/image/pixelmap_native.h>
 #include <arkui/native_node.h>
@@ -46,9 +45,9 @@
 #include "SDL_events.h"
 #include "SDL_main.h"
 #include "../../events/SDL_events_c.h"
+
 #include "../../video/ohos/SDL_ohosmouse.h"
 #include "../../video/ohos/SDL_ohosevents.h"
-
 #include "../../video/ohos/SDL_ohosevents.h"
 
 #define OHOS_ARGS_ONCREATE_REQUIRED   5
@@ -61,9 +60,9 @@
 #define OHOS_ARG_ONCREATE_APP_LIB     5
 
 #define OHOS_WINDOW_CREATE_TIMEOUT   5000
-#define OHOS_APP_LIBRARY_DEFAULT    "libmain.so"
-#define OHOS_WINDOW_SUBWINDOW_TITLE "default_title"
-#define OHOS_WINDOW_SUBWINDOW_NAME  "sdl2_default"
+#define OHOS_APP_LIBRARY_DEFAULT     "libmain.so"
+#define OHOS_WINDOW_SUBWINDOW_TITLE  "default_title"
+#define OHOS_WINDOW_SUBWINDOW_NAME   "sdl2_default"
 
 /* The axis value is converted to pixels first, and SDL counts notches, so it has to be
    divided by the amount of pixels that make up a single notch. */
@@ -338,7 +337,10 @@ static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
 }
 
 static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
-{}
+{
+    (void)holder;
+    // TODO: Used to display the hiding and disappearing of layers
+}
 
 /* Node tools */
 
@@ -718,20 +720,28 @@ static void OHOS_NodeContent_OnEvent(ArkUI_NodeContentEvent *event)
 
 /* JS thread-related processing interfaces */
 
-static char                     g_ohos_window_page_name[256] = "pages/MainWindowPage";
-static napi_ref                 g_ohos_ability_ref =        NULL;
-static napi_ref                 g_ohos_i18n_ref =           NULL;
-static napi_ref                 g_ohos_window_stage_ref =   NULL;
-static napi_ref                 g_ohos_local_storage_factory_ref = NULL;
-static Uint32                   g_ohos_main_window_id =     0;
+#define OHOS_FACTORY_MAX 8
 
-static NativeResourceManager   *g_ohos_resource_manager = NULL;
+typedef struct {
+    char name[64];
+    napi_ref ref;
+} OHOS_FactoryEntry;
 
-static napi_threadsafe_function g_ohos_window_request_tsf = NULL;
-static napi_threadsafe_function g_ohos_app_terminate_tsf = NULL;
-static char                     g_ohos_app_library[56] = "";
+static char                     g_ohos_window_page_name[256] =     "pages/MainWindowPage";
+static napi_ref                 g_ohos_ability_ref =               NULL;
+static napi_ref                 g_ohos_i18n_ref =                  NULL;
+static napi_ref                 g_ohos_window_stage_ref =          NULL;
+static Uint32                   g_ohos_main_window_id =            0;
+static OHOS_FactoryEntry        g_ohos_factories[OHOS_FACTORY_MAX];
+static size_t                   g_ohos_factory_count =             0;
 
-static SDL_bool                 g_ohos_app_started =        SDL_FALSE;
+static NativeResourceManager   *g_ohos_resource_manager =          NULL;
+
+static napi_threadsafe_function g_ohos_window_request_tsf =        NULL;
+static napi_threadsafe_function g_ohos_app_terminate_tsf =         NULL;
+static char                     g_ohos_app_library[56] =           "";
+
+static SDL_bool                 g_ohos_app_started =               SDL_FALSE;
 
 /* Window event listeners */
 
@@ -1784,6 +1794,81 @@ static void OHOS_JS_App_TerminateQuit(napi_env env)
     }
 }
 
+/* ---- ArkTS factories: start ---- */
+
+/* Factory tools:
+ * napi helpers used only by the code below.
+ */
+
+static int  OHOS_JS_Factory_Check(napi_env env, napi_value factories)
+{
+    napi_valuetype type = napi_undefined;
+
+    if (factories == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "handleAbilityOnCreate: the ArkTS factories are missing");
+        return -1;
+    }
+    napi_typeof(env, factories, &type);
+    if (type != napi_object) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, 
+                     "OHOS_JS_Factory_Check: the ArkTS factories are not an object (type=%d)", 
+                     (int)type);
+        return -1;
+    }
+
+    return 0;
+}
+
+/* Factory JS interfaces:
+ * reachable from the JS thread only.
+ */
+
+static int  OHOS_JS_Factory_Init(napi_env env, napi_value factories)
+{
+    napi_value names = NULL;
+    uint32_t count = 0;
+    
+    if (OHOS_JS_Factory_Check(env, factories)) {
+        return -1;
+    }
+    napi_get_property_names(env, factories, &names);
+    napi_get_array_length(env, names, &count);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        napi_value key = NULL, value = NULL;
+        napi_valuetype type = napi_undefined;
+        OHOS_FactoryEntry *entry;
+        size_t written = 0;
+
+        napi_get_element(env, names, i, &key);
+        napi_get_property(env, factories, key, &value);
+        napi_typeof(env, value, &type);
+        if (type != napi_function) {
+            continue;
+        }
+        if (g_ohos_factory_count >= SDL_arraysize(g_ohos_factories)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "OHOS_JS_Factory_Init: the factory table is full");
+            return -1;
+        }
+        entry = &g_ohos_factories[g_ohos_factory_count];
+        napi_get_value_string_utf8(env, key, entry->name, sizeof(entry->name), &written);
+        
+        napi_create_reference(env, value, 1, &entry->ref);
+        ++g_ohos_factory_count;
+    }
+    return 0;
+}
+
+static void OHOS_JS_Factory_Quit(napi_env env)
+{
+}
+
+static napi_value OHOS_JS_Factory_CallRecord(napi_env env, const char *name)
+{
+}
+
+/* ---- ArkTS factories: end ---- */
+
 /* SDL thread-related processing interfaces */
 
 void OHOS_App_Terminate(void)
@@ -2256,12 +2341,9 @@ static void *OHOS_StartMainThread(void *unused)
 
     handle = dlopen(g_ohos_app_library, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_Main_StartApp: cannot load '%s'", g_ohos_app_library);
         g_ohos_app_started = SDL_FALSE;
         return NULL;
     }
-
     p_main = (SDL_main_func)dlsym(handle, "SDL_main");
     if (!p_main) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -2361,6 +2443,12 @@ const char *SDL_OHOSGetInternalStoragePath(void)
         }
     }
     return s_ohos_internal_storage_path;
+}
+
+const char *SDL_OHOSGetExternalStoragePath(void)
+{
+    SDL_Unsupported();
+    return NULL;
 }
 
 /* SDL_RWops backed by the resources packed inside the HAP. */
@@ -2498,27 +2586,6 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
     return retval;
 }
 
-/* Temporary: proves the OHOS custom cursor path can be created without a window. */
-static void OHOS_Tool_CursorSelfTest(void)
-{
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, 32, 32, 32, SDL_PIXELFORMAT_ARGB8888);
-    SDL_Cursor *cursor = NULL;
-
-    if (surface == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "SELFTEST: surface creation failed: %s", SDL_GetError());
-        return;
-    }
-
-    SDL_FillRect(surface, NULL, 0xFFFF0000);
-    cursor = OHOS_CreateCursor(surface, 0, 0);
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "SELFTEST: OHOS_CreateCursor -> %p", (void *)cursor);
-
-    if (cursor != NULL) {
-        OHOS_FreeCursor(cursor);
-    }
-    SDL_FreeSurface(surface);
-}
-
 static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_callback_info info)
 {
     size_t argc = 2;
@@ -2529,7 +2596,6 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_
     napi_create_reference(env, argv[1], 1, &g_ohos_window_stage_ref);
     OHOS_JS_Window_Init(env, NULL);
     OHOS_Main_StartApp();
-    OHOS_Tool_CursorSelfTest();
     napi_get_undefined(env, &retval);
     return retval;
 }
@@ -2792,6 +2858,5 @@ __attribute__((constructor)) void OHOS_Napi_RegisterModule(void)
 {
     napi_module_register(&g_ohos_napi_module);
 }
-
 
 /* vi: set ts=4 sw=4 expandtab: */
