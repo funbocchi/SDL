@@ -39,6 +39,8 @@
 #include <window_manager/oh_window.h>
 #include <rawfile/raw_file_manager.h>
 #include <AbilityKit/ability_runtime/application_context.h>
+#include <filemanagement/environment/oh_environment.h>
+#include <filemanagement/file_uri/oh_file_uri.h>
 
 #include "SDL_system.h"
 #include "SDL_mutex.h"
@@ -63,6 +65,7 @@
 #define OHOS_APP_LIBRARY_DEFAULT     "libmain.so"
 #define OHOS_WINDOW_SUBWINDOW_TITLE  "default_title"
 #define OHOS_WINDOW_SUBWINDOW_NAME   "sdl2_default"
+#define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
 
 /* The axis value is converted to pixels first, and SDL counts notches, so it has to be
    divided by the amount of pixels that make up a single notch. */
@@ -1794,13 +1797,17 @@ static void OHOS_JS_App_TerminateQuit(napi_env env)
     }
 }
 
-/* ---- ArkTS factories: start ---- */
+/* ==== JS thread interfaces ==== */
+
+/* ---- ArkTS factories ---- */
 
 /* Factory tools:
  * napi helpers used only by the code below.
  */
 
-static int  OHOS_JS_Factory_Check(napi_env env, napi_value factories)
+static void OHOS_JS_Factory_Quit  (napi_env env);
+
+static int  OHOS_JS_Factory_Tool_Check (napi_env env, napi_value factories)
 {
     napi_valuetype type = napi_undefined;
 
@@ -1815,6 +1822,11 @@ static int  OHOS_JS_Factory_Check(napi_env env, napi_value factories)
                      (int)type);
         return -1;
     }
+    if (g_ohos_factory_count != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, 
+                    "OHOS_JS_Factory_Check: the factories were already initialized, cleaning up");
+        OHOS_JS_Factory_Quit(env);
+    }
 
     return 0;
 }
@@ -1828,7 +1840,7 @@ static int  OHOS_JS_Factory_Init(napi_env env, napi_value factories)
     napi_value names = NULL;
     uint32_t count = 0;
     
-    if (OHOS_JS_Factory_Check(env, factories)) {
+    if (OHOS_JS_Factory_Tool_Check(env, factories)) {
         return -1;
     }
     napi_get_property_names(env, factories, &names);
@@ -1861,13 +1873,193 @@ static int  OHOS_JS_Factory_Init(napi_env env, napi_value factories)
 
 static void OHOS_JS_Factory_Quit(napi_env env)
 {
+    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
+        if (g_ohos_factories[i].ref != NULL) {
+            napi_delete_reference(env, g_ohos_factories[i].ref);
+            g_ohos_factories[i].ref = NULL;
+        }
+    }
+    SDL_zero(g_ohos_factories);
+    g_ohos_factory_count = 0;
 }
 
 static napi_value OHOS_JS_Factory_CallRecord(napi_env env, const char *name)
 {
+    napi_value factory = NULL;
+    napi_value record = NULL;
+    napi_valuetype type = napi_undefined;
+    bool found = false;
+    
+    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
+        if (SDL_strcmp(g_ohos_factories[i].name, name) == 0) {
+            if (napi_get_reference_value(env, g_ohos_factories[i].ref, &factory) != napi_ok ||
+                factory == NULL) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "OHOS_JS_Factory_CallRecord: the reference of '%s' cannot be resolved", name);
+                break;
+            }
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_CallRecord: no factory named '%s'", name);
+        /* FIXME: Perhaps it's not a fatal mistake? */
+        return NULL;
+    }
+
+    napi_call_function(env, factory, factory, 0, NULL, &record);
+    napi_typeof(env, record, &type);
+    if (type != napi_object) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_CallRecord: '%s' did not return an object", name);
+        return NULL;
+    }
+    return record;
+}
+
+static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const char *name, napi_value *argv, size_t argc)
+{
+    napi_value retval = NULL;
+    napi_value record = NULL;
+    napi_value fn = NULL;
+    napi_valuetype type = napi_undefined;
+
+    SDL_assert(env != NULL);
+    if (bucket == NULL || name == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_Call: the bucket or the name is missing");
+        return NULL;
+    }
+    record = OHOS_JS_Factory_CallRecord(env, bucket);
+    if (record == NULL) {
+        /* CallRecord already reported why the factory could not be called. */
+        return NULL;
+    }
+    napi_get_named_property(env, record, name, &fn);
+    napi_typeof(env, fn, &type);
+    if (type != napi_function) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_Call: '%s.%s' is missing or not a function",
+                    bucket, name);
+        return NULL;
+    }
+
+    napi_call_function(env, record, fn, argc, argv, &retval);
+    return retval;
 }
 
 /* ---- ArkTS factories: end ---- */
+
+/* ==== JS thread interfaces: end ==== */
+
+/* ==== SDL thread interfaces ==== */
+
+/* ---- Cross-thread factory calls ---- */
+
+static int OHOS_Storage_RequestDownloadDir(char *path, size_t len)
+{
+}
+
+/* ---- Cross-thread factory calls: end ---- */
+
+/* ---- Storage ---- */
+
+/* Storage tools:
+ * POSIX helpers used only by the code below.
+ */
+
+static int OHOS_Storage_Tool_CheckPath(const char *path)
+{
+}
+
+/* Storage interfaces:
+ *
+ */
+
+const char *SDL_OHOSGetInternalStoragePath(void)
+{
+    static char *s_ohos_internal_storage_path = NULL;
+
+    if (s_ohos_internal_storage_path == NULL) {
+        char *path = NULL;
+        size_t slen = 128;
+        int32_t writelen = 0;
+
+        while (true) {
+            void *ptr = SDL_realloc(path, slen + 1);
+            AbilityRuntime_ErrorCode error_code;
+            if (ptr == NULL) {
+                SDL_free(path);
+                SDL_OutOfMemory();
+                return NULL;
+            }
+            path = (char *)ptr;
+            error_code = OH_AbilityRuntime_ApplicationContextGetFilesDir(path, slen, &writelen);
+            if (error_code == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+                break;
+            } else if (error_code != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
+                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int)error_code);
+                SDL_free(path);
+                return NULL;
+            }
+            slen *= 2;
+        }
+
+        s_ohos_internal_storage_path = (char *)SDL_realloc(path, SDL_strlen(path) + 1);
+        if (s_ohos_internal_storage_path == NULL) {
+            s_ohos_internal_storage_path = path;
+        }
+    }
+    return s_ohos_internal_storage_path;
+}
+
+const char *SDL_OHOSGetExternalStoragePath(void)
+{
+    static char *s_ohos_external_storage_path = NULL;
+
+    if (s_ohos_external_storage_path == NULL) {
+        char bundle[512];
+        char *download_path = NULL;
+        FileManagement_ErrCode file_err;
+        AbilityRuntime_ErrorCode bundle_err;
+        int32_t writelen;
+
+        bundle_err = OH_AbilityRuntime_ApplicationContextGetBundleName(bundle, sizeof(bundle), &writelen);
+        if (bundle_err != ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+            SDL_SetError("SDL_OHOSGetExternalStoragePath: OH_AbilityRuntime_ApplicationContextGetBundleName failed: %d",
+                         (int)bundle_err);
+            return NULL;
+        }
+        file_err = OH_Environment_GetUserDownloadDir(&download_path);
+        if (file_err == ERR_DEVICE_NOT_SUPPORTED) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "SDL_OHOSGetExternalStoragePath: OH_Environment_GetUserDownloadDir is not supported on this device, falling back to the URI conversion");
+            OH_FileUri_GetPathFromUri(OHOS_DOWNLOAD_DIR_URI, sizeof(OHOS_DOWNLOAD_DIR_URI) - 1, &download_path);
+        }
+        SDL_asprintf(&s_ohos_external_storage_path, "%s/%s", download_path, bundle);
+        SDL_free(download_path);
+        download_path = NULL;
+        if (OHOS_Storage_Tool_CheckPath(s_ohos_external_storage_path)) {
+            char request[512];
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "SDL_OHOSGetExternalStoragePath: '%s' is not usable, asking the picker for it",
+                        (s_ohos_external_storage_path != NULL) ? s_ohos_external_storage_path : "(NULL)");
+            SDL_free(s_ohos_external_storage_path);
+            s_ohos_external_storage_path = NULL;
+            if (!OHOS_Storage_RequestDownloadDir(request, sizeof(request))) {
+                s_ohos_external_storage_path = SDL_strdup(request);
+            }
+        }
+    }
+
+    return s_ohos_external_storage_path;
+}
+
+/* ---- Storage: end ---- */
+
+/* ==== SDL thread interfaces: end ==== */
 
 /* SDL thread-related processing interfaces */
 
@@ -2406,49 +2598,6 @@ static void OHOS_JS_App_TerminateInit(napi_env env, napi_value ability)
     napi_create_threadsafe_function(env, bound_fn, NULL, resource_name,
                                     0, 1, NULL, NULL, NULL, NULL,
                                     &g_ohos_app_terminate_tsf);
-}
-
-const char *SDL_OHOSGetInternalStoragePath(void)
-{
-    static char *s_ohos_internal_storage_path = NULL;
-
-    if (s_ohos_internal_storage_path == NULL) {
-        char *path = NULL;
-        size_t slen = 128;
-        int32_t writelen = 0;
-
-        while (true) {
-            void *ptr = SDL_realloc(path, slen + 1);
-            AbilityRuntime_ErrorCode error_code;
-            if (ptr == NULL) {
-                SDL_free(path);
-                SDL_OutOfMemory();
-                return NULL;
-            }
-            path = (char *)ptr;
-            error_code = OH_AbilityRuntime_ApplicationContextGetFilesDir(path, slen, &writelen);
-            if (error_code == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
-                break;
-            } else if (error_code != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
-                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int)error_code);
-                SDL_free(path);
-                return NULL;
-            }
-            slen *= 2;
-        }
-
-        s_ohos_internal_storage_path = (char *)SDL_realloc(path, SDL_strlen(path) + 1);
-        if (s_ohos_internal_storage_path == NULL) {
-            s_ohos_internal_storage_path = path;
-        }
-    }
-    return s_ohos_internal_storage_path;
-}
-
-const char *SDL_OHOSGetExternalStoragePath(void)
-{
-    SDL_Unsupported();
-    return NULL;
 }
 
 /* SDL_RWops backed by the resources packed inside the HAP. */
