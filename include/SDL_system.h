@@ -475,6 +475,45 @@ extern DECLSPEC int SDLCALL SDL_AndroidSendMessage(Uint32 command, int param);
 #ifdef __OHOS__
 
 /**
+ * Query the OHOS API level of the current device.
+ *
+ * The API level describes which system interfaces the device provides, and it
+ * is independent of the SDL version. The known correspondences are:
+ *
+ * - API level 26: OpenHarmony 7.0.0 (HarmonyOS 26.0.0)
+ * - API level 24: OpenHarmony 6.1.1
+ * - API level 23: OpenHarmony 6.1.0
+ * - API level 22: OpenHarmony 6.0.2
+ * - API level 21: OpenHarmony 6.0.1
+ * - API level 20: OpenHarmony 6.0.0
+ * - API level 19: OpenHarmony 5.1.1
+ * - API level 18: OpenHarmony 5.1.0
+ * - API level 17: OpenHarmony 5.0.5
+ * - API level 16: OpenHarmony 5.0.4
+ * - API level 15: OpenHarmony 5.0.3
+ * - API level 14: OpenHarmony 5.0.2
+ * - API level 13: OpenHarmony 5.0.1
+ * - API level 12: OpenHarmony 5.0.0
+ * - API level 11: OpenHarmony 4.1.0
+ * - API level 10: OpenHarmony 4.0.0
+ * - API level 9: OpenHarmony 3.2.0
+ *
+ * Devices that ship a newer system release report a higher level than the
+ * ones listed above.
+ *
+ * This function does not require any permission and may be called at any time,
+ * including before SDL_Init().
+ *
+ * \note This SDL build requires OHOS SDK version 26.0.0 (API level 26) or
+ *       later.
+ *
+ * \returns the OHOS API level of the current device.
+ *
+ * \since This function is available since SDL 2.34.0.
+ */
+extern DECLSPEC int SDLCALL SDL_OHOSGetSDKVersion(void);
+
+/**
  * Get the path used for internal storage for this application.
  *
  * This path is unique to your application and cannot be written to by other
@@ -493,6 +532,8 @@ extern DECLSPEC const char * SDLCALL SDL_OHOSGetInternalStoragePath(void);
 extern DECLSPEC int SDLCALL SDL_OHOSGetExternalStorageState(void);
 
 extern DECLSPEC const char * SDLCALL SDL_OHOSGetExternalStoragePath(void);
+
+extern DECLSPEC SDL_bool SDLCALL SDL_OHOSRequestPermission(const char *permission);
 
 #endif /* __OHOS__ */
 
