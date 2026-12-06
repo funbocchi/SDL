@@ -26,6 +26,8 @@
 #include <stdio.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <napi/native_api.h>
 #include <multimedia/image_framework/image/pixelmap_native.h>
@@ -62,6 +64,7 @@
 #define OHOS_ARG_ONCREATE_APP_LIB     5
 
 #define OHOS_WINDOW_CREATE_TIMEOUT   5000
+#define OHOS_FACTORY_REQUEST_TIMEOUT 5000
 #define OHOS_APP_LIBRARY_DEFAULT     "libmain.so"
 #define OHOS_WINDOW_SUBWINDOW_TITLE  "default_title"
 #define OHOS_WINDOW_SUBWINDOW_NAME   "sdl2_default"
@@ -742,6 +745,7 @@ static NativeResourceManager   *g_ohos_resource_manager =          NULL;
 
 static napi_threadsafe_function g_ohos_window_request_tsf =        NULL;
 static napi_threadsafe_function g_ohos_app_terminate_tsf =         NULL;
+static napi_threadsafe_function g_ohos_factory_request_tsf =       NULL;
 static char                     g_ohos_app_library[56] =           "";
 
 static SDL_bool                 g_ohos_app_started =               SDL_FALSE;
@@ -1797,7 +1801,126 @@ static void OHOS_JS_App_TerminateQuit(napi_env env)
     }
 }
 
+/* ==== ArkTS bridge declarations ==== */
+
+/* ---- Macros ---- */
+
+#define OHOS_FACTORY_MAX             8
+#define OHOS_FACTORY_REQUEST_TIMEOUT 5000
+
+#define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
+
+/* ---- Macros: end ----*/
+
+/* ---- Types ---- */
+
+typedef struct
+{
+    char name[64];
+    napi_ref ref;
+} OHOS_FactoryEntry;
+
+typedef enum
+{
+    OHOS_FirstTask = 0,
+
+    OHOS_Task_Window,
+    OHOS_Task_Storage,
+} OHOS_TaskType;
+
+typedef enum
+{
+    OHOS_STORAGE_CMD_REQUEST_DOWNLOAD_DIR,
+} OHOS_StorageCommand;
+
+typedef struct
+{
+    Uint32 type;
+    Uint32 id;
+} OHOS_TaskQueueKey;
+
+typedef struct OHOS_CommonTask
+{
+    OHOS_TaskQueueKey key;
+    struct OHOS_CommonTask *next;
+} OHOS_CommonTask;
+
+typedef struct
+{
+    OHOS_CommonTask common;
+
+    Uint32 sdl_window_id;
+} OHOS_WindowTask;
+
+typedef struct
+{
+    OHOS_CommonTask common;
+
+    OHOS_StorageCommand cmd;
+    void *data1;
+    void *data2;
+} OHOS_StorageTask;
+
+typedef union OHOS_JSTask
+{
+    OHOS_TaskQueueKey key;
+    OHOS_CommonTask   common;
+    OHOS_WindowTask   window;
+    OHOS_StorageTask  storage;
+} OHOS_JSTask;
+
+typedef struct OHOS_TaskQueue
+{
+    OHOS_TaskQueueKey key;
+    bool busy;
+    SDL_mutex *lock;
+    OHOS_CommonTask *pending_head;
+    OHOS_CommonTask *pending_tail;
+
+    struct OHOS_TaskQueue *next;
+} OHOS_TaskQueue;
+
+/* ---- Types: end ---- */
+
+/* ---- Fields ---- */
+
+static OHOS_TaskQueue *g_ohos_task_queues = NULL;
+
+static OHOS_FactoryEntry g_ohos_factories[OHOS_FACTORY_MAX];
+static size_t g_ohos_factory_count = 0;
+
+static napi_threadsafe_function g_ohos_js_tasks_tsf = NULL;
+static SDL_mutex *g_ohos_task_queues_lock = NULL;
+
+/* ---- Fields: end ---- */
+
+/* ==== ArkTS bridge declarations: end ==== */
+
 /* ==== JS thread interfaces ==== */
+
+/* ---- Task tools ---- */
+
+/* Queue tools:
+ * the generic task queue and the helpers the dispatchers rely on.
+ */
+
+static OHOS_JSTask *OHOS_TaskQueue_Dequeue(OHOS_TaskQueue *queue)
+{
+}
+
+static void OHOS_TaskQueue_Clear(OHOS_TaskQueue *queue)
+{
+}
+
+static void OHOS_TaskQueue_Unlink(OHOS_TaskQueue *queue)
+{
+}
+
+static void OHOS_TaskQueue_Release(OHOS_TaskQueue *queue)
+{
+}
+
+/* ---- Task tools: end ---- */
 
 /* ---- ArkTS factories ---- */
 
@@ -1952,17 +2075,177 @@ static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const c
 
 /* ---- ArkTS factories: end ---- */
 
-/* ==== JS thread interfaces: end ==== */
+/* ---- JS ---- */
 
-/* ==== SDL thread interfaces ==== */
-
-/* ---- Cross-thread factory calls ---- */
-
-static int OHOS_Storage_RequestDownloadDir(char *path, size_t len)
+static void OHOS_JS_Task_Activate(napi_env env, napi_value js_cb, void *context, void *data)
 {
+    OHOS_JSTask *task = NULL;
+
+    task = (OHOS_JSTask *)data;
+    if (task == NULL) {
+        return;
+    }
+    switch (task->type) {
+        case OHOS_Task_Window:
+            OHOS_JS_Window_Dispatch(env, (OHOS_WindowTask *)data);
+            break;
+        case OHOS_Task_Storage:
+            OHOS_JS_Storage_Dispatch(env, (OHOS_StorageTask *)data);
+            break;
+    }
 }
 
-/* ---- Cross-thread factory calls: end ---- */
+static int OHOS_JS_Task_Init(napi_env env)
+{
+    napi_value resource_name = NULL;
+    napi_status status;
+
+    if (g_ohos_js_tasks_tsf != NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Task_Init: the task thread-safe function is already created, ignoring");
+        return 0;
+    }
+    napi_create_string_utf8(env, "ohosJSTaskTSF", NAPI_AUTO_LENGTH, &resource_name);
+    status = napi_create_threadsafe_function(env, NULL, NULL, resource_name, 0, 1, NULL, NULL, NULL, OHOS_JS_Task_Activate, &g_ohos_js_tasks_tsf);
+    if (status != napi_ok) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_JS_Task_Init: cannot create the task thread-safe function (status=%d)",
+                     (int)status);
+        return -1;
+    }
+    return 0;
+}
+
+static void OHOS_JS_Task_Quit(napi_env env)
+{
+    (void)env;
+    
+    if (g_ohos_js_tasks_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_js_tasks_tsf, napi_tsfn_release);
+        g_ohos_js_tasks_tsf = NULL;
+    }
+}
+
+/* ---- JS: end ---- */
+
+/* ==== JS thread interfaces: end ==== */
+
+/* ==== Cross-thread factory calls ==== */
+
+/* ---- Task tools ---- */
+
+/* Queue tools:
+ * the generic task queue and the helpers the dispatchers rely on.
+ */
+
+static SDL_bool OHOS_TaskQueueKey_Equal(OHOS_TaskQueueKey value, OHOS_TaskQueueKey other)
+{
+    return (value.type == other.type && value.id == other.id) ? SDL_TRUE : SDL_FALSE;
+}
+
+static int OHOS_TaskQueue_Request(OHOS_TaskQueueKey key)
+{
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_TaskQueue *existing = NULL;
+
+    if (g_ohos_task_queues_lock == NULL) {
+        return SDL_SetError("OHOS_TaskQueue_Request: the task queue lock is not initialized");
+    }
+
+    queue = (OHOS_TaskQueue *)SDL_calloc(1, sizeof(OHOS_TaskQueue));
+    if (queue == NULL) {
+        return SDL_OutOfMemory();
+    }
+    queue->key.type = key.type;
+    queue->key.id = key.id;
+    queue->lock = SDL_CreateMutex();
+    if (queue->lock == NULL) {
+        SDL_free(queue);
+        return SDL_OutOfMemory();
+    }
+
+    SDL_LockMutex(g_ohos_task_queues_lock);
+    for (existing = g_ohos_task_queues; existing != NULL; existing = existing->next) {
+        if (OHOS_TaskQueueKey_Equal(queue->key, key)) {
+            break;
+        }
+    }
+    if (existing != NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_TaskQueue_Request: reuing the queue for type(%u) id(%u)",
+                    (unsigned int)key.type, (unsigned int)key.id);
+        SDL_DestroyMutex(queue->lock);
+        SDL_free(queue);
+    } else {
+        queue->next = g_ohos_task_queues;
+        g_ohos_task_queues = queue;
+    }
+    SDL_UnlockMutex(g_ohos_task_queues_lock);
+    return 0;
+}
+
+static OHOS_TaskQueue *OHOS_TaskQueue_Get(OHOS_TaskQueueKey key)
+{
+    OHOS_TaskQueue *queue = NULL;
+
+    if (g_ohos_task_queues_lock == NULL) {
+        SDL_SetError("the task queue lock is not initialized");
+        return NULL;
+    }
+
+    SDL_LockMutex(g_ohos_task_queues_lock);
+    for (queue = g_ohos_task_queues; queue != NULL; queue = queue->next) {
+        if (OHOS_TaskQueueKey_Equal(queue->key, key)) {
+            break;
+        }
+    }
+    SDL_UnlockMutex(g_ohos_task_queues_lock);
+    if (queue == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_TaskQueue_Get: no queue for type(%u) id(%u)",
+                    (unsigned int)key.type, (unsigned int)key.id);
+    }
+    return queue;
+}
+
+static void OHOS_TaskQueue_Enqueue(OHOS_TaskQueue *queue, OHOS_JSTask *task)
+{
+    task->common.next = NULL;
+    SDL_LockMutex(queue->lock);
+    if (queue->pending_tail != NULL) {
+        queue->pending_tail->next = (OHOS_CommonTask *)task;
+        queue->pending_tail = (OHOS_CommonTask *)task;
+    } else {
+        queue->pending_tail = (OHOS_CommonTask *)task;
+        queue->pending_head = (OHOS_CommonTask *)task;
+    }
+    SDL_UnlockMutex(queue->lock);
+}
+
+/* Task submission:
+ * hands a task to the JS thread through the thread-safe function.
+ */
+
+static int OHOS_ThreadSafeFunction_TaskCall(OHOS_JSTask *task, Uint32 timeout_ms)
+{
+    if (g_ohos_js_tasks_tsf == NULL) {
+        return SDL_SetError("the JS task thread-safe function is not ready");
+    }
+}
+
+/* ---- Task tools: end ---- */
+
+static int OHOS_Storage_RequestExternalDir(char *path, size_t len)
+{
+    if (g_ohos_factory_request_tsf == NULL) {
+        return -1;
+    }
+    OHOS_JSTask task;
+}
+
+/* ==== Cross-thread factory calls: end ==== */
+
+/* ==== SDL thread interfaces ==== */
 
 /* ---- Storage ---- */
 
@@ -1972,6 +2255,32 @@ static int OHOS_Storage_RequestDownloadDir(char *path, size_t len)
 
 static int OHOS_Storage_Tool_CheckPath(const char *path)
 {
+    struct stat st;
+    const char *reason = NULL;
+
+    if (path == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_Storage_Tool_CheckPath: invalid parameter");
+        return -1;
+    }
+    if (stat(path, &st)) {
+        reason = "cannot stat";
+        goto err;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        reason = "not a directory";
+        goto err;
+    }
+    if (access(path, R_OK | W_OK)) {
+        reason = "no read/write permission";
+        goto err;
+    }
+    return 0;
+    err:
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "OHOS_Storage_Tool_CheckPath: %s '%s'",
+                reason, (path != NULL) ? path : "(null)");
+    return -1;
 }
 
 /* Storage interfaces:
@@ -2048,7 +2357,7 @@ const char *SDL_OHOSGetExternalStoragePath(void)
                         (s_ohos_external_storage_path != NULL) ? s_ohos_external_storage_path : "(NULL)");
             SDL_free(s_ohos_external_storage_path);
             s_ohos_external_storage_path = NULL;
-            if (!OHOS_Storage_RequestDownloadDir(request, sizeof(request))) {
+            if (!OHOS_Storage_RequestExternalDir(request, sizeof(request))) {
                 s_ohos_external_storage_path = SDL_strdup(request);
             }
         }
