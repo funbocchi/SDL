@@ -1906,18 +1906,86 @@ static SDL_mutex *g_ohos_task_queues_lock = NULL;
 
 static OHOS_JSTask *OHOS_TaskQueue_Dequeue(OHOS_TaskQueue *queue)
 {
+    OHOS_JSTask *task = NULL;
+
+    SDL_LockMutex(queue->lock);
+    if (queue->pending_head != NULL) {
+        task = (OHOS_JSTask *)queue->pending_head;
+        queue->pending_head = queue->pending_head->next;
+        if (queue->pending_head == NULL) {
+            queue->pending_tail = NULL;
+        } else {
+            SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                         "OHOS_TaskQueue_Dequeue: more tasks are pending (type(%u) id(%u))",
+                         (unsigned int)queue->key.type, (unsigned int)queue->key.id);
+        }
+    } else {
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_TaskQueue_Dequeue: the queue is empty (type(%u) id(%u))",
+                     (unsigned int)queue->key.type, (unsigned int)queue->key.id);
+    }
+    SDL_UnlockMutex(queue->lock);
+    return task;
 }
 
 static void OHOS_TaskQueue_Clear(OHOS_TaskQueue *queue)
 {
+    OHOS_JSTask *task = NULL;
+
+    if (queue == NULL) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_TaskQueue_Clear: queue is NULL, nothing to release");
+        return;
+    }
+    SDL_assert(queue->lock != NULL);
+    SDL_LockMutex(queue->lock);
+    task = (OHOS_JSTask *)queue->pending_head;
+    queue->pending_head = queue->pending_tail = NULL;
+    SDL_UnlockMutex(queue->lock);
+    while (task != NULL) {
+        OHOS_JSTask *next = task->common.next;
+        SDL_free(task);
+        task = next;
+    }
 }
+
+static SDL_bool OHOS_TaskQueueKey_Equal(OHOS_TaskQueueKey value, OHOS_TaskQueueKey other);
 
 static void OHOS_TaskQueue_Unlink(OHOS_TaskQueue *queue)
 {
+    OHOS_TaskQueue *prev = NULL;
+
+    SDL_assert(g_ohos_task_queues != NULL);
+    SDL_assert(g_ohos_task_queues_lock != NULL);
+
+    SDL_LockMutex(g_ohos_task_queues_lock);
+    prev = g_ohos_task_queues;
+    if (prev == queue) {
+        g_ohos_task_queues = queue->next;
+    } else {
+        OHOS_TaskQueue *cur = prev->next;
+        while (cur != queue) {
+            prev = cur;
+            cur = cur->next;
+        }
+        prev->next = queue->next;
+    }
+    SDL_UnlockMutex(g_ohos_task_queues_lock);
+    queue->next = NULL;
 }
 
 static void OHOS_TaskQueue_Release(OHOS_TaskQueue *queue)
 {
+    if (queue == NULL) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_TaskQueue_Release: queue is NULL, nothing to release");
+        return;
+    }
+    if (queue->lock != NULL) {
+        SDL_DestroyMutex(queue->lock);
+        queue->lock = NULL;
+    }
+    SDL_free(queue);
 }
 
 /* ---- Task tools: end ---- */
