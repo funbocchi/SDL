@@ -54,173 +54,6 @@
 #include "../../video/ohos/SDL_ohosevents.h"
 #include "../../video/ohos/SDL_ohosevents.h"
 
-
-/* Subset of the ArkTS MaximizePresentation enum. */
-typedef enum
-{
-    OHOS_WINDOW_PRESENTATION_EXIT_IMMERSIVE = 1,   /* maximize: title bar and dock stay visible */
-    OHOS_WINDOW_PRESENTATION_ENTER_IMMERSIVE = 3   /* fullscreen: title bar and dock hover only */
-} OHOS_WindowPresentation;
-
-typedef struct OHOS_WindowRequest
-{
-    OHOS_WindowCommand          cmd;
-    Uint32                      sdl_window_id;
-    SDL_sem                    *sem;
-    napi_ref                   *ohos_window_ref_slot;
-    napi_ref                    ohos_window_ref_value;
-    int32_t                    *ohos_window_id_slot;
-    int32_t                     ohos_window_id_value;
-
-    SDL_bool                    bordered;
-    int                         width, height;
-    int                         pos_x, pos_y;
-    SDL_bool                    shown;
-    SDL_bool                    resizable;
-    SDL_bool                    fullscreen;
-    char                       *title;
-    void                       *queue;          /* queue of this request, used to restart dispatching */
-
-    struct OHOS_WindowRequest  *next;
-} OHOS_WindowRequest;
-
-/* Apply for relevant interfaces */
-
-/* WindowEventQ tools */
-
-typedef struct OHOS_WindowEventQ
-{
-    Uint32                      sdl_window_id;
-    napi_ref                    ohos_window_ref;
-    SDL_sem                    *sem;
-    SDL_mutex                  *lock;
-    SDL_bool                    busy;
-    OHOS_WindowRequest         *pending_head;
-    OHOS_WindowRequest         *pending_tail;
-    SDL_bool                    destroying;
-    int32_t                     ohos_window_id;
-
-    struct OHOS_WindowEventQ   *next;
-} OHOS_WindowEventQ;
-
-static OHOS_WindowEventQ       *g_ohos_window_event_queues = NULL;
-
-static OHOS_WindowEventQ *OHOS_WindowEventQueue_Create(Uint32 sdl_window_id)
-{
-    OHOS_WindowEventQ *queue = (OHOS_WindowEventQ *)SDL_calloc(1, sizeof(OHOS_WindowEventQ));
-    if (queue == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS window %u: failed to allocate event queue", sdl_window_id);
-        return NULL;
-    }
-    queue->sdl_window_id = sdl_window_id;
-    queue->lock = SDL_CreateMutex();
-    if (queue->lock == NULL) {
-        SDL_free(queue);
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS window %u: failed to allocate event queue", sdl_window_id);
-        return NULL;
-    }
-    queue->next = g_ohos_window_event_queues;
-    g_ohos_window_event_queues = queue;
-    return queue;
-}
-
-static OHOS_WindowEventQ *OHOS_WindowEventQueue_Find(Uint32 sdl_window_id)
-{
-    OHOS_WindowEventQ *queue = g_ohos_window_event_queues;
-    
-    while (queue && queue->sdl_window_id != sdl_window_id) {
-        queue = queue->next;
-    }
-    return queue;
-}
-
-static void OHOS_WindowEventQueue_Enqueue(OHOS_WindowEventQ *queue, OHOS_WindowRequest *request)
-{
-    SDL_assert(queue != NULL);
-    SDL_assert(request != NULL);
-    SDL_LockMutex(queue->lock);
-    if (queue->pending_tail == NULL) {
-        queue->pending_head = request;
-        queue->pending_tail = request;
-    } else {
-        queue->pending_tail->next = request;
-        queue->pending_tail = request;
-    }
-    SDL_UnlockMutex(queue->lock);
-    /* TODO: Consider merging some similar operations in the future. */
-}
-
-static OHOS_WindowRequest *OHOS_WindowEventQueue_Dequeue(OHOS_WindowEventQ *queue)
-{
-    OHOS_WindowRequest *request = NULL;
-
-    SDL_assert(queue != NULL);
-    SDL_LockMutex(queue->lock);
-    if (queue->pending_head != NULL) {
-        request = queue->pending_head;
-        queue->pending_head = request->next;
-        if (queue->pending_tail == request) {
-            queue->pending_tail = NULL;
-        }
-        request->next = NULL;
-    }
-    SDL_UnlockMutex(queue->lock);
-    return request;
-}
-
-static void OHOS_WindowEventQueue_Clear(OHOS_WindowEventQ *queue)
-{
-    OHOS_WindowRequest *request = NULL;
-    SDL_assert(queue != NULL);
-    SDL_LockMutex(queue->lock);
-    request = queue->pending_head;
-    queue->pending_head = NULL;
-    queue->pending_tail = NULL;
-    SDL_UnlockMutex(queue->lock);
-    while (request != NULL) {
-        OHOS_WindowRequest *next = request->next;
-        SDL_free(request);
-        request = next;
-    }
-}
-
-static void OHOS_WindowEventQueue_Destroy(OHOS_WindowEventQ *queue)
-{
-    if (queue == NULL) {
-        return;
-    }
-
-    if (queue->lock != NULL) {
-        SDL_DestroyMutex(queue->lock);
-        queue->lock = NULL;
-    }
-    
-    if (queue->sem != NULL) {
-        SDL_DestroySemaphore(queue->sem);
-        queue->sem = NULL;
-    }
-    SDL_free(queue);
-}
-
-static void OHOS_WindowEventQueue_Unlink(OHOS_WindowEventQ *queue)
-{
-    OHOS_WindowEventQ *prev = g_ohos_window_event_queues;
-
-    SDL_assert(prev != NULL);
-    SDL_assert(queue != NULL);
-    if (prev == queue) {
-        g_ohos_window_event_queues = queue->next;
-    }else {
-        OHOS_WindowEventQ *cur = prev->next;
-        while (cur != queue) {
-            prev = cur;
-            cur = cur->next;
-        }
-        prev->next = queue->next;
-    }
-    queue->next = NULL;
-}
-
 /* Napi tools */
 
 /* SurfaceHolder interfaces */
@@ -398,9 +231,6 @@ static void OHOS_NodeContent_OnEvent(ArkUI_NodeContentEvent *event)
 }
 
 /* JS thread-related processing interfaces */
-static napi_ref                 g_ohos_ability_ref =               NULL;
-static napi_ref                 g_ohos_i18n_ref =                  NULL;
-static napi_ref                 g_ohos_window_stage_ref =          NULL;
 static Uint32                   g_ohos_main_window_id =            0;
 
 static NativeResourceManager   *g_ohos_resource_manager =          NULL;
@@ -669,38 +499,1102 @@ static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
 
 static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info);
 
-static napi_value OHOS_JS_Window_OnRequestDone(napi_env env, napi_callback_info info)
+static napi_value OHOS_JS_Window_Destroy(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnDestroy, request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Create(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    if (g_ohos_main_window_id == 0) {
+        g_ohos_main_window_id = request->sdl_window_id;
+    }
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnCreate,         request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnWindowObtained, request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnContentLoaded,  request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetBordered,    request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetResizable,   request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetBordered(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetBordered,    request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Show(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnShow,           request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Raise(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnRaise,          request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Restore(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnRestore,        request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetFullscreen(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetFullscreen,  request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetResizable(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetResizable,   request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetMinimumSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetMinimumSize,  request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetMaximumSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetMaximumSize,  request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Maximize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnMaximize,       request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Minimize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnMinimize,       request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetTitle(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetTitle,       request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_SetPos(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+{
+    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
 {
     napi_value retval = NULL;
-    napi_value dispatch_fn = NULL;
-    void *data = NULL;
+    napi_value promise = NULL;
+    napi_deferred deferred = NULL;
     OHOS_WindowRequest *request = NULL;
+    void *data = NULL;
     OHOS_WindowEventQ *queue = NULL;
-    SDL_bool destroyed = SDL_FALSE;
 
     napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    queue = (OHOS_WindowEventQ *)request->queue;
-    destroyed = (request->cmd == OHOS_WINDOW_DESTROY) ? SDL_TRUE : SDL_FALSE;
-
-    if (request->sem != NULL) {
-        SDL_SemPost(request->sem);
+    queue = (OHOS_WindowEventQ *)data;
+    request = OHOS_WindowEventQueue_Dequeue(queue);
+    if (request == NULL) {
+        queue->busy = SDL_FALSE;
+        napi_get_undefined(env, &retval);
+        return retval;
     }
-    if (request->title != NULL) {
-        SDL_free(request->title);
-    }
-    SDL_free(request);
+    napi_create_promise(env, &deferred, &promise);
 
-    /* The next request used to be started from the command's promise, which never
-       runs when that promise rejects, so the queue is restarted from here instead. */
-    if (!destroyed && queue != NULL) {
-        napi_create_function(env, "dispatch", NAPI_AUTO_LENGTH, OHOS_JS_Window_Dispatch, queue, &dispatch_fn);
-        napi_call_function(env, NULL, dispatch_fn, 0, NULL, NULL);
+    request->ohos_window_ref_value = queue->ohos_window_ref;
+    request->queue = queue;
+    request->ohos_window_id_value = queue->ohos_window_id;
+    switch (request->cmd) {
+        case OHOS_WINDOW_CREATE:
+            request->ohos_window_ref_slot = &queue->ohos_window_ref;
+            request->ohos_window_id_slot = &queue->ohos_window_id;
+            promise = OHOS_JS_Window_Create(env, promise, request);
+            break;
+        case OHOS_WINDOW_DESTROY:
+            OHOS_WindowEventQueue_Destroy(queue);
+            promise = OHOS_JS_Window_Destroy(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_SIZE:
+            promise = OHOS_JS_Window_SetSize(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_POS:
+            promise = OHOS_JS_Window_SetPos(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_TITLE:
+            promise = OHOS_JS_Window_SetTitle(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_FULLSCREEN:
+            promise = OHOS_JS_Window_SetFullscreen(env, promise, request);
+            break;
+        case OHOS_WINDOW_SHOW:
+            promise = OHOS_JS_Window_Show(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_BORDERED:
+            promise = OHOS_JS_Window_SetBordered(env, promise, request);
+            break;
+        case OHOS_WINDOW_MAXIMIZE:
+            promise = OHOS_JS_Window_Maximize(env, promise, request);
+            break;
+        case OHOS_WINDOW_MINIMIZE:
+            promise = OHOS_JS_Window_Minimize(env, promise, request);
+            break;
+        case OHOS_WINDOW_RESTORE:
+            promise = OHOS_JS_Window_Restore(env, promise, request);
+            break;
+        case OHOS_WINDOW_RAISE:
+            promise = OHOS_JS_Window_Raise(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_INPUT_FOCUS:
+            break;
+        case OHOS_WINDOW_SET_MINIMUM_SIZE:
+            promise = OHOS_JS_Window_SetMinimumSize(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_MAXIMUM_SIZE:
+            promise = OHOS_JS_Window_SetMaximumSize(env, promise, request);
+            break;
+        case OHOS_WINDOW_SET_RESIZABLE:
+            promise = OHOS_JS_Window_SetResizable(env, promise, request);
+            break;
     }
-
+    promise = OHOS_Tool_PromiseFinally(env, promise, OHOS_JS_Window_OnRequestDone, request, NULL);
     napi_get_undefined(env, &retval);
+    napi_resolve_deferred(env, deferred, retval);
     return retval;
 }
+
+static void OHOS_JS_Window_OnRequest(napi_env env, napi_value js_cb, void *context, void *data)
+{
+    OHOS_WindowRequest *request = (OHOS_WindowRequest *)data;
+    OHOS_WindowEventQ *queue = NULL;
+    napi_value queue_ext = NULL;
+    
+    if (request == NULL) {
+        return;
+    }
+    queue = OHOS_WindowEventQueue_Find(request->sdl_window_id);
+    if (queue == NULL) {
+        if (request->cmd != OHOS_WINDOW_CREATE) {
+            SDL_free(data);
+            return;
+        }
+        queue = OHOS_WindowEventQueue_Create(request->sdl_window_id);
+        if (queue == NULL) {
+            SDL_free(data);
+            return;
+        }
+        queue->sem = request->sem;
+    }
+    if (request->cmd == OHOS_WINDOW_DESTROY) {
+        OHOS_WindowEventQueue_Clear(queue);
+        OHOS_WindowEventQueue_Unlink(queue);
+    }
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS queue: enqueue cmd=%d", (int)request->cmd);
+    OHOS_WindowEventQueue_Enqueue(queue, request);
+
+    napi_create_external(env, queue, NULL, NULL, &queue_ext);
+
+    napi_call_function(env, NULL, js_cb, 1, &queue_ext, NULL);
+}
+
+static napi_value OHOS_JS_Window_Init(napi_env env, napi_value exprts)
+{
+    napi_value activate_cb = NULL;
+    napi_value resource_name = NULL;
+
+    if (g_ohos_window_request_tsf != NULL) {
+        return exprts;
+    }
+    napi_create_function(env, "activate", NAPI_AUTO_LENGTH, OHOS_JS_Window_Activate, NULL, &activate_cb);
+    napi_create_string_utf8(env, "ohosWindowEventTSF", NAPI_AUTO_LENGTH, &resource_name);
+    napi_create_threadsafe_function(env, activate_cb, NULL, resource_name, 0, 1, NULL, NULL, NULL, OHOS_JS_Window_OnRequest, &g_ohos_window_request_tsf);
+    return exprts;
+}
+
+static void OHOS_JS_Window_Quit(napi_env env)
+{
+    (void)env;
+
+    if (g_ohos_window_request_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_window_request_tsf, napi_tsfn_release);
+        g_ohos_window_request_tsf = NULL;
+    }
+}
+
+static void OHOS_JS_App_TerminateQuit(napi_env env)
+{
+    (void)env;
+
+    if (g_ohos_app_terminate_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_app_terminate_tsf, napi_tsfn_release);
+        g_ohos_app_terminate_tsf = NULL;
+    }
+}
+
+/* ==== ArkTS bridge declarations ==== */
+
+/* ---- Macros ---- */
+
+#define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
+
+/* ---- Macros: end ----*/
+
+/* ---- Types ---- */
+
+
+/* ============================================= 1. Common start =============================================== */
+
+/* ---- 3.0 Module: Napi   -------------------------------------------------------------- */
+
+/* .. 3.0.0 macros && structs .......................................... */
+
+#define OHOS_ARGS_ONCREATE_REQUIRED   5
+#define OHOS_ARGS_ONCREATE_MAX        6
+#define OHOS_ARG_ONCREATE_ABILITY     0
+#define OHOS_ARG_ONCREATE_WANT        1
+#define OHOS_ARG_ONCREATE_LAUNCH      2
+#define OHOS_ARG_ONCREATE_RESMGR      3
+#define OHOS_ARG_ONCREATE_FACTORIES   4
+#define OHOS_ARG_ONCREATE_APP_LIB     5
+
+/* .. 3.0.1 fields........... .......................................... */
+
+ArkUI_NativeNodeAPI_1 *g_ohos_node_api = NULL;
+ArkUI_NativeNodeAPI_1 *g_ohos_multi_node_api = NULL;
+
+/* .. 3.0.2 tools ...................................................... */
+
+static ArkUI_NativeNodeAPI_1 *OHOS_Napi_Tool_EnsureNodeApi()
+{
+    if (g_ohos_node_api == NULL) {
+        OH_ArkUI_GetModuleInterface(ARKUI_NATIVE_NODE, ArkUI_NativeNodeAPI_1, g_ohos_node_api);
+    }
+    /* TODO: Add multi_node_api initialize */
+    return g_ohos_node_api;
+}
+
+static napi_value OHOS_Tool_PromiseThen(napi_env env, napi_value promise, napi_callback callback, void *data, const char *name)
+{
+    napi_value then_fn = NULL;
+    napi_value handler = NULL;
+    napi_value retval = NULL;
+
+    napi_get_named_property(env, promise, "then", &then_fn);
+    napi_create_function(env, name ? name : "then", NAPI_AUTO_LENGTH, callback, data, &handler);
+    napi_call_function(env, promise, then_fn, 1, &handler, &retval);
+    return retval;
+}
+
+static napi_value OHOS_Tool_PromiseFinally(napi_env env, napi_value promise, napi_callback callback, void *data, const char *name)
+{
+    napi_value finally_fn = NULL;
+    napi_value handler = NULL;
+    napi_value retval = NULL;
+
+    napi_get_named_property(env, promise, "finally", &finally_fn);
+    napi_create_function(env, name ? name : "finally", NAPI_AUTO_LENGTH, callback, data, &handler);
+    napi_call_function(env, promise, finally_fn, 1, &handler, &retval);
+    return retval;
+}
+
+/* .. 3.0.3 registration ............................................... */
+
+/* .. 3.0.4 invocation ................................................. */
+
+/* ---- 3.1 Module: JSTask -------------------------------------------------------------- */
+
+/* .. 3.1.0 macros && structs .......................................... */
+
+typedef enum
+{
+    OHOS_FirstTask = 0,
+
+    OHOS_Task_Window,
+    OHOS_Task_Storage,
+
+    OHOS_LastTask
+} OHOS_TaskType;
+
+typedef struct
+{
+    Uint32 type;
+    Uint32 id;
+} OHOS_TaskKey;
+
+typedef struct OHOS_CommonTask
+{
+    OHOS_TaskKey key;
+    union OHOS_Task *next;
+} OHOS_CommonTask;
+
+typedef struct
+{
+    OHOS_TaskKey key;
+    union OHOS_Task *next;
+
+    Uint32 id;
+    Uint32 cmd;
+    void *data1;
+    void *data2;
+    void *queue;        /* queue this task belongs to */
+    SDL_sem *sem;       /* optional: posted when this task is done */
+
+} OHOS_WindowTask;
+
+typedef enum
+{
+    OHOS_STORAGE_CMD_REQUEST_DOWNLOAD_DIR,
+} OHOS_StorageCommand;
+
+typedef struct
+{
+    OHOS_TaskKey key;
+    union OHOS_Task *next;
+
+    OHOS_StorageCommand cmd;
+    void *data1;
+    void *data2;
+} OHOS_StorageTask;
+
+typedef union OHOS_Task
+{
+    OHOS_TaskKey      key;
+
+    OHOS_CommonTask   common;
+    OHOS_WindowTask   window;
+    OHOS_StorageTask  storage;
+} OHOS_Task;
+
+/* .. 3.1.1 fields ..................................................... */
+
+static napi_threadsafe_function g_ohos_js_tasks_tsf = NULL;
+static SDL_mutex               *g_ohos_task_queues_lock = NULL;
+
+/* .. 3.1.2 tools ...................................................... */
+
+static SDL_bool OHOS_TaskKey_Equal(OHOS_TaskKey value, OHOS_TaskKey other)
+{
+    return (value.type == other.type && value.id == other.id) ? SDL_TRUE : SDL_FALSE;
+}
+
+/* .. 3.1.3 registration ............................................... */
+
+static void OHOS_JS_Task_Activate(napi_env env, napi_value js_cb, void *context, void *data);
+
+static int OHOS_JS_Task_Init(napi_env env)
+{
+    napi_value resource_name = NULL;
+    napi_status status;
+
+    if (g_ohos_js_tasks_tsf != NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Task_Init: the task thread-safe function is already created, ignoring");
+        return 0;
+    }
+    napi_create_string_utf8(env, "ohosJSTaskTSF", NAPI_AUTO_LENGTH, &resource_name);
+    status = napi_create_threadsafe_function(env, NULL, NULL, resource_name, 0, 1, NULL, NULL, NULL, OHOS_JS_Task_Activate, &g_ohos_js_tasks_tsf);
+    if (status != napi_ok) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_JS_Task_Init: cannot create the task thread-safe function (status=%d)",
+                     (int)status);
+        return -1;
+    }
+    return 0;
+}
+
+static void OHOS_JS_Task_Quit(napi_env env)
+{
+    (void)env;
+    
+    if (g_ohos_js_tasks_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_js_tasks_tsf, napi_tsfn_release);
+        g_ohos_js_tasks_tsf = NULL;
+    }
+}
+
+/* .. 3.1.4 invocation ................................................. */
+
+static int OHOS_TaskQueue_Request(OHOS_TaskKey key)
+{
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_TaskQueue *existing = NULL;
+
+    if (g_ohos_task_queues_lock == NULL) {
+        return SDL_SetError("OHOS_TaskQueue_Request: the task queue lock is not initialized");
+    }
+
+    queue = (OHOS_TaskQueue *)SDL_calloc(1, sizeof(OHOS_TaskQueue));
+    if (queue == NULL) {
+        return SDL_OutOfMemory();
+    }
+    queue->key.type = key.type;
+    queue->key.id = key.id;
+    queue->lock = SDL_CreateMutex();
+    if (queue->lock == NULL) {
+        SDL_free(queue);
+        return SDL_OutOfMemory();
+    }
+
+    SDL_LockMutex(g_ohos_task_queues_lock);
+    for (existing = g_ohos_task_queues; existing != NULL; existing = existing->next) {
+        if (OHOS_TaskQueueKey_Equal(queue->key, key)) {
+            break;
+        }
+    }
+    if (existing != NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_TaskQueue_Request: reuing the queue for type(%u) id(%u)",
+                    (unsigned int)key.type, (unsigned int)key.id);
+        SDL_DestroyMutex(queue->lock);
+        SDL_free(queue);
+    } else {
+        queue->next = g_ohos_task_queues;
+        g_ohos_task_queues = queue;
+    }
+    SDL_UnlockMutex(g_ohos_task_queues_lock);
+    return 0;
+}
+
+static OHOS_TaskQueue *OHOS_TaskQueue_Get(OHOS_TaskKey key)
+{
+    OHOS_TaskQueue *queue = NULL;
+
+    if (g_ohos_task_queues_lock == NULL) {
+        SDL_SetError("the task queue lock is not initialized");
+        return NULL;
+    }
+
+    SDL_LockMutex(g_ohos_task_queues_lock);
+    for (queue = g_ohos_task_queues; queue != NULL; queue = queue->next) {
+        if (OHOS_TaskKey_Equal(queue->key, key)) {
+            break;
+        }
+    }
+    SDL_UnlockMutex(g_ohos_task_queues_lock);
+    if (queue == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_TaskQueue_Get: no queue for type(%u) id(%u)",
+                    (unsigned int)key.type, (unsigned int)key.id);
+    }
+    return queue;
+}
+
+static void OHOS_TaskQueue_Clear(OHOS_TaskQueue *queue)
+{
+    OHOS_Task *task = NULL;
+
+    if (queue == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_TaskQueue_Clear: queue is NULL, nothing to release");
+        return;
+    }
+    SDL_assert(queue->lock != NULL);
+    SDL_LockMutex(queue->lock);
+    task = queue->pending_head;
+    queue->pending_head = queue->pending_tail = NULL;
+    SDL_UnlockMutex(queue->lock);
+    while (task != NULL) {
+        OHOS_Task *next = task->common.next;
+        SDL_free(task);
+        task = next;
+    }
+}
+
+static void OHOS_TaskQueue_Unlink(OHOS_TaskQueue *queue)
+{
+    OHOS_TaskQueue *prev = NULL;
+
+    SDL_assert(g_ohos_task_queues != NULL);
+    SDL_assert(g_ohos_task_queues_lock != NULL);
+
+    SDL_LockMutex(g_ohos_task_queues_lock);
+    prev = g_ohos_task_queues;
+    if (prev == queue) {
+        g_ohos_task_queues = queue->next;
+    } else {
+        OHOS_TaskQueue *cur = prev->next;
+        while (cur != queue) {
+            prev = cur;
+            cur = cur->next;
+        }
+        prev->next = queue->next;
+    }
+    SDL_UnlockMutex(g_ohos_task_queues_lock);
+    queue->next = NULL;
+}
+
+static void OHOS_TaskQueue_Release(OHOS_TaskQueue *queue)
+{
+    if (queue == NULL) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_TaskQueue_Release: queue is NULL, nothing to release");
+        return;
+    }
+    if (queue->lock != NULL) {
+        SDL_DestroyMutex(queue->lock);
+        queue->lock = NULL;
+    }
+    SDL_free(queue);
+}
+
+/* ---- 3.2 Module: TaskQueue ------------------------------------------------ */
+
+/* .. 3.1.0 macros && structs .......................................... */
+
+typedef struct OHOS_TaskQueue
+{
+    OHOS_TaskKey key;
+    SDL_bool busy;
+    SDL_mutex *lock;
+    OHOS_Task *pending_head;
+    OHOS_Task *pending_tail;
+
+    struct OHOS_TaskQueue *next;
+} OHOS_TaskQueue;
+
+/* .. 3.1.1 fields ..................................................... */
+
+static OHOS_TaskQueue *g_ohos_task_queues = NULL;
+
+static napi_ref g_ohos_ability_ref = NULL;
+static napi_ref g_ohos_window_stage_ref = NULL;
+static napi_ref g_ohos_window_stage_ref = NULL;
+static Uint32 g_ohos_main_window_id = 0;
+
+/* .. 3.1.2 forward declarations ...................................................... */
+
+static void OHOS_JS_Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
+
+static void OHOS_JS_Storage_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
+
+/* .. 3.1.3 registeration .............................................. */
+
+/* .. 3.1.4 invocation ................................................. */
+
+static OHOS_Task *OHOS_TaskQueue_Dequeue(OHOS_TaskQueue *queue)
+{
+    OHOS_Task *task = NULL;
+
+    SDL_LockMutex(queue->lock);
+    if (queue->pending_head != NULL) {
+        task = (OHOS_Task *)queue->pending_head;
+        queue->pending_head = queue->pending_head->common.next;
+        if (queue->pending_head == NULL) {
+            queue->pending_tail = NULL;
+        } else {
+            SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                         "OHOS_TaskQueue_Dequeue: more tasks are pending (type(%u) id(%u))",
+                         (unsigned int)queue->key.type, (unsigned int)queue->key.id);
+        }
+    } else {
+        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_TaskQueue_Dequeue: the queue is empty (type(%u) id(%u))",
+                     (unsigned int)queue->key.type, (unsigned int)queue->key.id);
+    }
+    SDL_UnlockMutex(queue->lock);
+    return task;
+}
+
+static void OHOS_TaskQueue_Enqueue(OHOS_TaskQueue *queue, OHOS_Task task)
+{
+    task->common.next = NULL;
+    SDL_LockMutex(queue->lock);
+    if (queue->pending_tail != NULL) {
+        queue->pending_tail->common.next = task;
+        queue->pending_tail = task;
+    } else {
+        queue->pending_tail = task;
+        queue->pending_head = task;
+    }
+    SDL_UnlockMutex(queue->lock);
+}
+
+static void OHOS_JS_TaskQueue_Activate(napi_env env, napi_value js_cb, void *context, void *data)
+{
+    OHOS_TaskQueue *queue = (OHOS_TaskQueue *)data;
+
+    if (queue == NULL) {
+        SDL_LogWarn();
+        return;
+    }
+
+    SDL_assert(queue->lock != NULL);
+    SDL_LockMutex(queue->lock);
+    if (queue->busy) {
+        SDL_UnlockMutex(queue->lock);
+        SDL_LogDebug();
+        return;
+    } else {
+        queue->busy = SDL_TRUE;
+    }
+    SDL_UnlockMutex(queue->lock);
+    switch (queue->key.type) {
+        case OHOS_Task_Window:
+            OHOS_JS_Window_ActivateTask(env, queue);
+            break;
+        case OHOS_Task_Storage:
+            OHOS_JS_Storage_ActivateTask(env, queue);
+            break;
+        default:
+            break;
+    }
+}
+
+/**
+ * \brief Wakes the JS thread so it drains the given queue.
+ *
+ * \param queue the queue that received new tasks.
+ */
+static void OHOS_JS_Task_Wake(OHOS_TaskQueue *queue)
+{
+    if (queue == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_JS_Task_Wake: invalid parameter");
+        return;
+    }
+    if (g_ohos_js_tasks_tsf == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_JS_Task_Wake: the JS task thread-safe function is not ready");
+        return;
+    }
+    napi_call_threadsafe_function(g_ohos_js_tasks_tsf, queue, napi_tsfn_blocking);
+}
+
+static int OHOS_ThreadSafeFunction_TaskCall(OHOS_Task *task, Uint32 timeout_ms)
+{
+    if (g_ohos_js_tasks_tsf == NULL) {
+        return SDL_SetError("the JS task thread-safe function is not ready");
+    }
+}
+
+/* ============================================= 1. Common end ================================================= */
+
+/* ============================================= 2. Tool start ================================================= */
+
+/* ---- 2.0 Module macros && structs ----------------------------------------- */
+
+/* ---- 2.1 Module: NodeContnet ---------------------------------------------- */
+
+/* .. 2.1.1 Callbacks .................................................. */
+
+
+static void OHOS_Node_PushFocusEvent(ArkUI_NodeEvent *event, SDL_bool focused)
+{
+    SDL_Event sdl_event;
+    Uint32 sdl_window_id;
+
+    sdl_window_id = (Uint32)(uintptr_t)OH_ArkUI_NodeEvent_GetUserData(event);
+    if (sdl_window_id == 0) {
+        return;
+    }
+
+    SDL_zero(sdl_event);
+    sdl_event.type = OHOS_EVENT_WINDOW;
+    sdl_event.user.code = OHOS_WINDOW_EVENT_FOCUS_CHANGED;
+    sdl_event.user.windowID = sdl_window_id;
+    sdl_event.user.data1 = (void *)(intptr_t)focused;
+    OHOS_EventQueue_Post(&sdl_event);
+}
+
+/* ---- 2.2 Module tools ----------------------------------------------------- */
+
+/* ---- 2.3 Registeration ---------------------------------------------------- */
+
+/* ---- 2.4 Invocation ------------------------------------------------------- */
+
+/* ============================================= 2. Tool end =================================================== */
+
+/* ============================================= 3. Factory start ============================================== */
+
+/* ---- 3.0 Module macros && structs ----------------------------------------- */
+
+#define OHOS_FACTORY_MAX             8
+#define OHOS_FACTORY_REQUEST_TIMEOUT 5000
+
+typedef struct
+{
+    char name[64];
+    napi_ref ref;
+} OHOS_FactoryEntry;
+
+/* ---- 3.1 Moudle fields ---------------------------------------------------- */
+
+static OHOS_FactoryEntry        g_ohos_factories[OHOS_FACTORY_MAX];
+static size_t                   g_ohos_factory_count = 0;
+
+/* ---- 3.2 Module tools ----------------------------------------------------- */
+
+static int  OHOS_JS_Factory_Tool_Check (napi_env env, napi_value factories)
+{
+    napi_valuetype type = napi_undefined;
+
+    if (factories == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_JS_Factory_Check: the ArkTS factories are missing");
+        return -1;
+    }
+    napi_typeof(env, factories, &type);
+    if (type != napi_object) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, 
+                     "OHOS_JS_Factory_Check: the ArkTS factories are not an object (type=%d)", 
+                     (int)type);
+        return -1;
+    }
+    if (g_ohos_factory_count != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, 
+                    "OHOS_JS_Factory_Check: the factories were already initialized, cleaning up");
+        return -1;
+    }
+
+    return 0;
+}
+
+/* ---- 3.3 Registeration ---------------------------------------------------- */
+
+static int  OHOS_JS_Factory_Init(napi_env env, napi_value factories)
+{
+    napi_value names = NULL;
+    uint32_t count = 0;
+    
+    if (OHOS_JS_Factory_Tool_Check(env, factories)) {
+        return -1;
+    }
+    napi_get_property_names(env, factories, &names);
+    napi_get_array_length(env, names, &count);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        napi_value key = NULL, value = NULL;
+        napi_valuetype type = napi_undefined;
+        OHOS_FactoryEntry *entry;
+        size_t written = 0;
+
+        napi_get_element(env, names, i, &key);
+        napi_get_property(env, factories, key, &value);
+        napi_typeof(env, value, &type);
+        if (type != napi_function) {
+            continue;
+        }
+        if (g_ohos_factory_count >= SDL_arraysize(g_ohos_factories)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "OHOS_JS_Factory_Init: the factory table is full");
+            return -1;
+        }
+        entry = &g_ohos_factories[g_ohos_factory_count];
+        napi_get_value_string_utf8(env, key, entry->name, sizeof(entry->name), &written);
+        
+        napi_create_reference(env, value, 1, &entry->ref);
+        ++g_ohos_factory_count;
+    }
+    return 0;
+}
+
+static void OHOS_JS_Factory_Quit(napi_env env)
+{
+    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
+        if (g_ohos_factories[i].ref != NULL) {
+            napi_delete_reference(env, g_ohos_factories[i].ref);
+            g_ohos_factories[i].ref = NULL;
+        }
+    }
+    SDL_zero(g_ohos_factories);
+    g_ohos_factory_count = 0;
+}
+
+/* ---- 3.4 Invocation ------------------------------------------------------- */
+
+static napi_value OHOS_JS_Factory_CallRecord(napi_env env, const char *name)
+{
+    napi_value factory = NULL;
+    napi_value record = NULL;
+    napi_valuetype type = napi_undefined;
+    bool found = false;
+    
+    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
+        if (SDL_strcmp(g_ohos_factories[i].name, name) == 0) {
+            if (napi_get_reference_value(env, g_ohos_factories[i].ref, &factory) != napi_ok ||
+                factory == NULL) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "OHOS_JS_Factory_CallRecord: the reference of '%s' cannot be resolved", name);
+                break;
+            }
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_CallRecord: no factory named '%s'", name);
+        /* FIXME: Perhaps it's not a fatal mistake? */
+        return NULL;
+    }
+
+    napi_call_function(env, factory, factory, 0, NULL, &record);
+    napi_typeof(env, record, &type);
+    if (type != napi_object) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_CallRecord: '%s' did not return an object", name);
+        return NULL;
+    }
+    return record;
+}
+
+static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const char *name, napi_value *argv, size_t argc)
+{
+    napi_value retval = NULL;
+    napi_value record = NULL;
+    napi_value fn = NULL;
+    napi_valuetype type = napi_undefined;
+
+    SDL_assert(env != NULL);
+    if (bucket == NULL || name == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_Call: the bucket or the name is missing");
+        return NULL;
+    }
+    record = OHOS_JS_Factory_CallRecord(env, bucket);
+    if (record == NULL) {
+        /* CallRecord already reported why the factory could not be called. */
+        return NULL;
+    }
+    napi_get_named_property(env, record, name, &fn);
+    napi_typeof(env, fn, &type);
+    if (type != napi_function) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "OHOS_JS_Factory_Call: '%s.%s' is missing or not a function",
+                    bucket, name);
+        return NULL;
+    }
+
+    napi_call_function(env, record, fn, argc, argv, &retval);
+    return retval;
+}
+
+/* ============================================= 3. Factory end ================================================ */
+
+/* ============================================= 4. Application start ========================================== */
+
+/* ---- 3.0 Module macros && structs ----------------------------------------- */
+
+#define OHOS_APP_LIBRARY_DEFAULT     "libmain.so"
+
+/* ---- 3.1 Moudle fields ---------------------------------------------------- */
+
+/* ---- 3.2 Module tools ----------------------------------------------------- */
+
+/* ---- 3.3 Registeration ---------------------------------------------------- */
+
+/* ---- 3.4 Invocation ------------------------------------------------------- */
+
+/* ============================================= 4. Application end ============================================ */
+
+/* ============================================= 5. Storage start ============================================== */
+
+/* ---- 3.0 Module macros && structs ----------------------------------------- */
+
+#define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
+
+/* ---- 3.1 Moudle fields ---------------------------------------------------- */
+
+/* ---- 3.2 Module tools ----------------------------------------------------- */
+
+/* ---- 3.3 Registeration ---------------------------------------------------- */
+
+/* ---- 3.4 Invocation ------------------------------------------------------- */
+
+/* ============================================= 5. Storage end ================================================ */
+
+/* ============================================= 6. Window start =============================================== */
+
+/* ---- 3.0 Module macros && structs ----------------------------------------- */
+
+#define OHOS_WINDOW_CREATE_TIMEOUT   5000
+#define OHOS_WINDOW_MAX 8
+#define OHOS_WINDOW_SUBWINDOW_TITLE "default_title"
+#define OHOS_WINDOW_SUBWINDOW_NAME  "sdl2_default"
+
+typedef enum
+{
+    OHOS_WINDOW_CREATE,
+    OHOS_WINDOW_DESTROY,
+    OHOS_WINDOW_SET_SIZE,
+    OHOS_WINDOW_SET_POS,
+    OHOS_WINDOW_SET_TITLE,
+    OHOS_WINDOW_SET_FULLSCREEN,
+    OHOS_WINDOW_SHOW,
+    OHOS_WINDOW_SET_BORDERED,
+    OHOS_WINDOW_MAXIMIZE,
+    OHOS_WINDOW_MINIMIZE,
+    OHOS_WINDOW_RESTORE,
+    OHOS_WINDOW_RAISE,
+    OHOS_WINDOW_SET_INPUT_FOCUS,
+    OHOS_WINDOW_SET_MINIMUM_SIZE,
+    OHOS_WINDOW_SET_MAXIMUM_SIZE,
+    OHOS_WINDOW_SET_RESIZABLE
+} OHOS_WindowCommand;
+
+/* ---- 3.1 Moudle fields ---------------------------------------------------- */
+
+static char g_ohos_window_page_name[256] = "pages/MainWindowPage";
+static Uint32 g_ohos_window_ids[OHOS_WINDOW_MAX];
+static napi_ref g_ohos_window_refs[OHOS_WINDOW_MAX];
+
+/* Serialises slot reservation in OHOS_JS_Window_Register. NAPI calls are made outside of it. */
+static SDL_mutex *g_ohos_window_lock = NULL;
+
+/* ---- 3.2 Module tools ----------------------------------------------------- */
+
+static int OHOS_JS_Window_Register(napi_env env, Uint32 sdl_window_id, napi_value window)
+{
+    napi_ref ref = NULL;
+    napi_status status = NULL;
+    SDL_bool available = SDL_FALSE;
+    int ret_slot = -1;
+
+    if (g_ohos_window_lock == NULL) {
+        g_ohos_window_lock = SDL_CreateMutex();
+        if (g_ohos_window_lock == NULL) {
+            SDL_LogError(SDL_LOG_CATEGORY_SYSTEM,
+                         "");
+            return -1;
+        }
+    }
+
+    status = napi_create_reference(env, window, 1, &ref);
+    if (status != napi_ok) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM,
+                     "");
+        return -1;
+    }
+
+    SDL_LockMutex(g_ohos_window_lock);
+    for (int i = 0; i < OHOS_WINDOW_MAX; ++i) {
+        if (g_ohos_window_refs[i] == NULL) {
+            g_ohos_window_refs[i] = ref;
+            available = SDL_TRUE;
+            slot = i;
+            break;
+        }
+    }
+    SDL_UnlockMutex(g_ohos_window_lock);
+    if (!available) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "");
+        napi_delete_reference(env, ref);
+        return -1;
+    }
+    return slot;
+}
+
+static int OHOS_JS_Window_Slot(Uint32 sdl_window_id)
+{
+    int index = -1;
+
+    for (int i = 0; i < OHOS_WINDOW_MAX; ++i) {
+        if (g_ohos_window_ids[i] == sdl_window_id) {
+            index = i;
+            break;
+        }
+    }
+    return index;
+}
+
+static napi_value OHOS_JS_Window_Lookup(napi_env env, Uint32 sdl_window_id)
+{
+    int index = -1;
+    napi_value window = NULL;
+
+    index = OHOS_JS_Window_Slot(sdl_window_id);
+    if (index == -1) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "");
+        return NULL;
+    }
+    napi_get_reference_value(env, g_ohos_window_refs, &window);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "");
+        return NULL;
+    }
+    return window;
+}
+
+static napi_value OHOS_JS_Window_Unregister(napi_env env, Uint32 sdl_window_id)
+{
+    int index = OHOS_JS_Window_Slot(sdl_window_id);
+    napi_value window = NULL;
+
+    g_ohos_window_ids[index] = -1;
+    window = napi_get_reference_value(env, g_ohos_window_refs[index], &window);
+    g_ohos_window_refs[index] = NULL;
+    return window;
+}
+
+/**
+ * \brief Fills, queues and submits a window task.
+ *
+ * The task is taken from the queue keyed by \c sdl_window_id and the JS thread
+ * is woken up to process it.
+ *
+ * \param sdl_window_id the SDL window id; also the id of the queue.
+ * \param cmd the command the JS thread has to execute.
+ * \param data1 first command argument, or NULL when the command needs none.
+ * \param data2 second command argument, or NULL when the command needs none.
+ * \returns 0 on success, -1 on failure with the reason stored via SDL_SetError.
+ */
+static int OHOS_Window_SubmitTask(Uint32 sdl_window_id, OHOS_WindowCommand cmd, void *data1, void *data2, SDL_sem *sem)
+{
+    OHOS_Task *task = NULL;
+    OHOS_TaskQueue *queue = NULL;
+
+    task = (OHOS_Task *)SDL_calloc(1, sizeof(OHOS_Task));
+    if (task == NULL) {
+        return SDL_OutOfMemory();
+    }
+    task->key.type = OHOS_Task_Window;
+    task->key.id = sdl_window_id;
+    task->window.cmd = cmd;
+    task->window.data1 = data1;
+    task->window.data2 = data2;
+    task->window.sem = sem;
+
+    queue = OHOS_TaskQueue_Get(task->key);
+    if (queue == NULL) {
+        SDL_free(task);
+        return SDL_SetError("the window task queue is not available");
+    }
+    task->window.queue = queue;
+
+    /* From here on the task belongs to the JS thread. */
+    OHOS_TaskQueue_Enqueue(queue, task);
+
+    return 0;
+}
+
+static void OHOS_Window_ReleaseTask(OHOS_WindowTask *task)
+{
+}
+
+/* ---- 3.3 Registeration ---------------------------------------------------- */
+
+/* ---- 3.4 Invocation ------------------------------------------------------- */
+
+/* .. 3.4.1 JS-Thread .................................................. */
 
 static napi_value OHOS_JS_Window_OnContentLoaded(napi_env env, napi_callback_info info)
 {
@@ -1189,1036 +2083,142 @@ static napi_value OHOS_JS_Window_OnSetSize(napi_env env, napi_callback_info info
     return promise;
 }
 
-static napi_value OHOS_JS_Window_Destroy(napi_env env, napi_value promise, OHOS_WindowRequest *request)
+static napi_value OHOS_JS_Window_OnTaskDone(napi_env env, napi_callback_info info)
 {
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnDestroy, request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Create(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    if (g_ohos_main_window_id == 0) {
-        g_ohos_main_window_id = request->sdl_window_id;
-    }
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnCreate,         request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnWindowObtained, request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnContentLoaded,  request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetBordered,    request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetResizable,   request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetBordered(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetBordered,    request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Show(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnShow,           request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Raise(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnRaise,          request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Restore(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnRestore,        request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetFullscreen(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetFullscreen,  request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetResizable(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetResizable,   request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetMinimumSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetMinimumSize,  request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetMaximumSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetMaximumSize,  request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Maximize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnMaximize,       request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Minimize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnMinimize,       request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetTitle(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetTitle,       request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetPos(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
-{
+    OHOS_Task *task = NULL;
+    OHOS_TaskQueue *queue = NULL;
     napi_value retval = NULL;
+
+    napi_get_cb_info(env, info, NULL, NULL, NULL, (void **)&task);
+    queue = task->window.queue;
+    OHOS_Window_ReleaseTask(task);
+
+    OHOS_JS_Window_ActivateTask(env, queue);
+    napi_get_undefined(env, &retval);
+
+    return retval;
+}
+
+static napi_value OHOS_JS_Window_RunCreateWindow(napi_env env, OHOS_Task *task)
+{
+
+}
+
+static napi_value OHOS_JS_Window_RunDestroyWindow(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetSize(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetPos(napi_env env, OHOS_Task *task)
+{
+    
+}
+
+static napi_value OHOS_JS_Window_RunSetTitle(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetFullscreen(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunShow(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetBordered(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunMaximize(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunMinimize(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunRestore(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunRaise(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetInputFocus(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetMinimumSize(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetMaximumSize(napi_env env, OHOS_Task *task)
+{}
+
+static napi_value OHOS_JS_Window_RunSetResizable(napi_env env, OHOS_Task *task)
+{}
+
+static void OHOS_JS_Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue)
+{
+    OHOS_Task *task = NULL;
     napi_value promise = NULL;
-    napi_deferred deferred = NULL;
-    OHOS_WindowRequest *request = NULL;
-    void *data = NULL;
-    OHOS_WindowEventQ *queue = NULL;
 
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    queue = (OHOS_WindowEventQ *)data;
-    request = OHOS_WindowEventQueue_Dequeue(queue);
-    if (request == NULL) {
+    if (queue == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_JS_Window_ActivateTask: the queue is missing");
+        return;
+    }
+
+    task = OHOS_TaskQueue_Enqueue(queue, task);
+    if (task == NULL) {
+        SDL_assert(queue->lock != NULL);
+        SDL_LockMutex(queue->lock);
         queue->busy = SDL_FALSE;
-        napi_get_undefined(env, &retval);
-        return retval;
-    }
-    napi_create_promise(env, &deferred, &promise);
-
-    request->ohos_window_ref_value = queue->ohos_window_ref;
-    request->queue = queue;
-    request->ohos_window_id_value = queue->ohos_window_id;
-    switch (request->cmd) {
-        case OHOS_WINDOW_CREATE:
-            request->ohos_window_ref_slot = &queue->ohos_window_ref;
-            request->ohos_window_id_slot = &queue->ohos_window_id;
-            promise = OHOS_JS_Window_Create(env, promise, request);
-            break;
-        case OHOS_WINDOW_DESTROY:
-            OHOS_WindowEventQueue_Destroy(queue);
-            promise = OHOS_JS_Window_Destroy(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_SIZE:
-            promise = OHOS_JS_Window_SetSize(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_POS:
-            promise = OHOS_JS_Window_SetPos(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_TITLE:
-            promise = OHOS_JS_Window_SetTitle(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_FULLSCREEN:
-            promise = OHOS_JS_Window_SetFullscreen(env, promise, request);
-            break;
-        case OHOS_WINDOW_SHOW:
-            promise = OHOS_JS_Window_Show(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_BORDERED:
-            promise = OHOS_JS_Window_SetBordered(env, promise, request);
-            break;
-        case OHOS_WINDOW_MAXIMIZE:
-            promise = OHOS_JS_Window_Maximize(env, promise, request);
-            break;
-        case OHOS_WINDOW_MINIMIZE:
-            promise = OHOS_JS_Window_Minimize(env, promise, request);
-            break;
-        case OHOS_WINDOW_RESTORE:
-            promise = OHOS_JS_Window_Restore(env, promise, request);
-            break;
-        case OHOS_WINDOW_RAISE:
-            promise = OHOS_JS_Window_Raise(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_INPUT_FOCUS:
-            break;
-        case OHOS_WINDOW_SET_MINIMUM_SIZE:
-            promise = OHOS_JS_Window_SetMinimumSize(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_MAXIMUM_SIZE:
-            promise = OHOS_JS_Window_SetMaximumSize(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_RESIZABLE:
-            promise = OHOS_JS_Window_SetResizable(env, promise, request);
-            break;
-    }
-    promise = OHOS_Tool_PromiseFinally(env, promise, OHOS_JS_Window_OnRequestDone, request, NULL);
-    napi_get_undefined(env, &retval);
-    napi_resolve_deferred(env, deferred, retval);
-    return retval;
-}
-
-static napi_value OHOS_JS_Window_Activate(napi_env env, napi_callback_info info)
-{
-    size_t argc = 1;
-    napi_value argv[1] = {NULL};
-    void *ptr = NULL;
-    OHOS_WindowEventQ *queue = NULL;
-    napi_value retval = NULL;
-    napi_value dispatch_fn = NULL;
-
-    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-    napi_get_value_external(env, argv[0], &ptr);
-    queue = (OHOS_WindowEventQ *)ptr;
-    ptr = NULL;
-    if (queue->busy == SDL_TRUE) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS queue: activate ignored, busy");
-        napi_get_undefined(env, &retval);
-        return retval;
-    }
-    queue->busy = SDL_TRUE;
-    napi_create_function(env, "dispatch", NAPI_AUTO_LENGTH, OHOS_JS_Window_Dispatch, queue, &dispatch_fn);
-    napi_call_function(env, NULL, dispatch_fn, 0, NULL, NULL);
-    napi_get_undefined(env, &retval);
-    return retval;
-}
-
-static void OHOS_JS_Window_OnRequest(napi_env env, napi_value js_cb, void *context, void *data)
-{
-    OHOS_WindowRequest *request = (OHOS_WindowRequest *)data;
-    OHOS_WindowEventQ *queue = NULL;
-    napi_value queue_ext = NULL;
-    
-    if (request == NULL) {
-        return;
-    }
-    queue = OHOS_WindowEventQueue_Find(request->sdl_window_id);
-    if (queue == NULL) {
-        if (request->cmd != OHOS_WINDOW_CREATE) {
-            SDL_free(data);
-            return;
-        }
-        queue = OHOS_WindowEventQueue_Create(request->sdl_window_id);
-        if (queue == NULL) {
-            SDL_free(data);
-            return;
-        }
-        queue->sem = request->sem;
-    }
-    if (request->cmd == OHOS_WINDOW_DESTROY) {
-        OHOS_WindowEventQueue_Clear(queue);
-        OHOS_WindowEventQueue_Unlink(queue);
-    }
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS queue: enqueue cmd=%d", (int)request->cmd);
-    OHOS_WindowEventQueue_Enqueue(queue, request);
-
-    napi_create_external(env, queue, NULL, NULL, &queue_ext);
-
-    napi_call_function(env, NULL, js_cb, 1, &queue_ext, NULL);
-}
-
-static napi_value OHOS_JS_Window_Init(napi_env env, napi_value exprts)
-{
-    napi_value activate_cb = NULL;
-    napi_value resource_name = NULL;
-
-    if (g_ohos_window_request_tsf != NULL) {
-        return exprts;
-    }
-    napi_create_function(env, "activate", NAPI_AUTO_LENGTH, OHOS_JS_Window_Activate, NULL, &activate_cb);
-    napi_create_string_utf8(env, "ohosWindowEventTSF", NAPI_AUTO_LENGTH, &resource_name);
-    napi_create_threadsafe_function(env, activate_cb, NULL, resource_name, 0, 1, NULL, NULL, NULL, OHOS_JS_Window_OnRequest, &g_ohos_window_request_tsf);
-    return exprts;
-}
-
-static void OHOS_JS_Window_Quit(napi_env env)
-{
-    (void)env;
-
-    if (g_ohos_window_request_tsf != NULL) {
-        napi_release_threadsafe_function(g_ohos_window_request_tsf, napi_tsfn_release);
-        g_ohos_window_request_tsf = NULL;
-    }
-}
-
-static void OHOS_JS_App_TerminateQuit(napi_env env)
-{
-    (void)env;
-
-    if (g_ohos_app_terminate_tsf != NULL) {
-        napi_release_threadsafe_function(g_ohos_app_terminate_tsf, napi_tsfn_release);
-        g_ohos_app_terminate_tsf = NULL;
-    }
-}
-
-/* ==== ArkTS bridge declarations ==== */
-
-/* ---- Macros ---- */
-
-#define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
-
-/* ---- Macros: end ----*/
-
-/* ---- Types ---- */
-
-
-/* ============================================= 1. Common start =============================================== */
-
-/* ---- 3.0 Module: Napi   -------------------------------------------------------------- */
-
-/* .. 3.0.0 macros && structs .......................................... */
-
-#define OHOS_ARGS_ONCREATE_REQUIRED   5
-#define OHOS_ARGS_ONCREATE_MAX        6
-#define OHOS_ARG_ONCREATE_ABILITY     0
-#define OHOS_ARG_ONCREATE_WANT        1
-#define OHOS_ARG_ONCREATE_LAUNCH      2
-#define OHOS_ARG_ONCREATE_RESMGR      3
-#define OHOS_ARG_ONCREATE_FACTORIES   4
-#define OHOS_ARG_ONCREATE_APP_LIB     5
-
-/* .. 3.0.1 fields........... .......................................... */
-
-ArkUI_NativeNodeAPI_1 *g_ohos_node_api = NULL;
-ArkUI_NativeNodeAPI_1 *g_ohos_multi_node_api = NULL;
-
-/* .. 3.0.2 tools ...................................................... */
-
-static ArkUI_NativeNodeAPI_1 *OHOS_Napi_Tool_EnsureNodeApi()
-{
-    if (g_ohos_node_api == NULL) {
-        OH_ArkUI_GetModuleInterface(ARKUI_NATIVE_NODE, ArkUI_NativeNodeAPI_1, g_ohos_node_api);
-    }
-    /* TODO: Add multi_node_api initialize */
-    return g_ohos_node_api;
-}
-
-static napi_value OHOS_Tool_PromiseThen(napi_env env, napi_value promise, napi_callback callback, void *data, const char *name)
-{
-    napi_value then_fn = NULL;
-    napi_value handler = NULL;
-    napi_value retval = NULL;
-
-    napi_get_named_property(env, promise, "then", &then_fn);
-    napi_create_function(env, name ? name : "then", NAPI_AUTO_LENGTH, callback, data, &handler);
-    napi_call_function(env, promise, then_fn, 1, &handler, &retval);
-    return retval;
-}
-
-static napi_value OHOS_Tool_PromiseFinally(napi_env env, napi_value promise, napi_callback callback, void *data, const char *name)
-{
-    napi_value finally_fn = NULL;
-    napi_value handler = NULL;
-    napi_value retval = NULL;
-
-    napi_get_named_property(env, promise, "finally", &finally_fn);
-    napi_create_function(env, name ? name : "finally", NAPI_AUTO_LENGTH, callback, data, &handler);
-    napi_call_function(env, promise, finally_fn, 1, &handler, &retval);
-    return retval;
-}
-
-/* .. 3.0.3 registration ............................................... */
-
-/* .. 3.0.4 invocation ................................................. */
-
-/* ---- 3.1 Module: JSTask -------------------------------------------------------------- */
-
-/* .. 3.1.0 macros && structs .......................................... */
-
-typedef enum
-{
-    OHOS_FirstTask = 0,
-
-    OHOS_Task_Window,
-    OHOS_Task_Storage,
-
-    OHOS_LastTask
-} OHOS_TaskType;
-
-typedef struct
-{
-    Uint32 type;
-    Uint32 id;
-} OHOS_TaskKey;
-
-typedef struct OHOS_CommonTask
-{
-    OHOS_TaskKey key;
-    union OHOS_Task *next;
-} OHOS_CommonTask;
-
-typedef struct
-{
-    OHOS_CommonTask common;
-
-    Uint32 id;
-    Uint32 cmd;
-    void *data1;
-    void *data2;
-
-} OHOS_WindowTask;
-
-typedef enum
-{
-    OHOS_STORAGE_CMD_REQUEST_DOWNLOAD_DIR,
-} OHOS_StorageCommand;
-
-typedef struct
-{
-    OHOS_CommonTask common;
-
-    OHOS_StorageCommand cmd;
-    void *data1;
-    void *data2;
-} OHOS_StorageTask;
-
-typedef union OHOS_Task
-{
-    OHOS_TaskKey    key;
-    OHOS_CommonTask   common;
-    OHOS_WindowTask   window;
-    OHOS_StorageTask  storage;
-} OHOS_Task;
-
-/* .. 3.1.1 fields ..................................................... */
-
-static napi_threadsafe_function g_ohos_js_tasks_tsf = NULL;
-static SDL_mutex               *g_ohos_task_queues_lock = NULL;
-
-/* .. 3.1.2 tools ...................................................... */
-
-static SDL_bool OHOS_TaskKey_Equal(OHOS_TaskKey value, OHOS_TaskKey other)
-{
-    return (value.type == other.type && value.id == other.id) ? SDL_TRUE : SDL_FALSE;
-}
-
-/* .. 3.1.3 registration ............................................... */
-
-static void OHOS_JS_Task_Activate(napi_env env, napi_value js_cb, void *context, void *data);
-
-static int OHOS_JS_Task_Init(napi_env env)
-{
-    napi_value resource_name = NULL;
-    napi_status status;
-
-    if (g_ohos_js_tasks_tsf != NULL) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_JS_Task_Init: the task thread-safe function is already created, ignoring");
-        return 0;
-    }
-    napi_create_string_utf8(env, "ohosJSTaskTSF", NAPI_AUTO_LENGTH, &resource_name);
-    status = napi_create_threadsafe_function(env, NULL, NULL, resource_name, 0, 1, NULL, NULL, NULL, OHOS_JS_Task_Activate, &g_ohos_js_tasks_tsf);
-    if (status != napi_ok) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_JS_Task_Init: cannot create the task thread-safe function (status=%d)",
-                     (int)status);
-        return -1;
-    }
-    return 0;
-}
-
-static void OHOS_JS_Task_Quit(napi_env env)
-{
-    (void)env;
-    
-    if (g_ohos_js_tasks_tsf != NULL) {
-        napi_release_threadsafe_function(g_ohos_js_tasks_tsf, napi_tsfn_release);
-        g_ohos_js_tasks_tsf = NULL;
-    }
-}
-
-/* .. 3.1.4 invocation ................................................. */
-
-static int OHOS_TaskQueue_Request(OHOS_TaskKey key)
-{
-    OHOS_TaskQueue *queue = NULL;
-    OHOS_TaskQueue *existing = NULL;
-
-    if (g_ohos_task_queues_lock == NULL) {
-        return SDL_SetError("OHOS_TaskQueue_Request: the task queue lock is not initialized");
-    }
-
-    queue = (OHOS_TaskQueue *)SDL_calloc(1, sizeof(OHOS_TaskQueue));
-    if (queue == NULL) {
-        return SDL_OutOfMemory();
-    }
-    queue->key.type = key.type;
-    queue->key.id = key.id;
-    queue->lock = SDL_CreateMutex();
-    if (queue->lock == NULL) {
-        SDL_free(queue);
-        return SDL_OutOfMemory();
-    }
-
-    SDL_LockMutex(g_ohos_task_queues_lock);
-    for (existing = g_ohos_task_queues; existing != NULL; existing = existing->next) {
-        if (OHOS_TaskQueueKey_Equal(queue->key, key)) {
-            break;
-        }
-    }
-    if (existing != NULL) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_TaskQueue_Request: reuing the queue for type(%u) id(%u)",
-                    (unsigned int)key.type, (unsigned int)key.id);
-        SDL_DestroyMutex(queue->lock);
-        SDL_free(queue);
-    } else {
-        queue->next = g_ohos_task_queues;
-        g_ohos_task_queues = queue;
-    }
-    SDL_UnlockMutex(g_ohos_task_queues_lock);
-    return 0;
-}
-
-static OHOS_TaskQueue *OHOS_TaskQueue_Get(OHOS_TaskKey key)
-{
-    OHOS_TaskQueue *queue = NULL;
-
-    if (g_ohos_task_queues_lock == NULL) {
-        SDL_SetError("the task queue lock is not initialized");
-        return NULL;
-    }
-
-    SDL_LockMutex(g_ohos_task_queues_lock);
-    for (queue = g_ohos_task_queues; queue != NULL; queue = queue->next) {
-        if (OHOS_TaskKey_Equal(queue->key, key)) {
-            break;
-        }
-    }
-    SDL_UnlockMutex(g_ohos_task_queues_lock);
-    if (queue == NULL) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_TaskQueue_Get: no queue for type(%u) id(%u)",
-                    (unsigned int)key.type, (unsigned int)key.id);
-    }
-    return queue;
-}
-
-static void OHOS_TaskQueue_Clear(OHOS_TaskQueue *queue)
-{
-    OHOS_Task *task = NULL;
-
-    if (queue == NULL) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_TaskQueue_Clear: queue is NULL, nothing to release");
-        return;
-    }
-    SDL_assert(queue->lock != NULL);
-    SDL_LockMutex(queue->lock);
-    task = queue->pending_head;
-    queue->pending_head = queue->pending_tail = NULL;
-    SDL_UnlockMutex(queue->lock);
-    while (task != NULL) {
-        OHOS_Task *next = task->common.next;
-        SDL_free(task);
-        task = next;
-    }
-}
-
-static void OHOS_TaskQueue_Unlink(OHOS_TaskQueue *queue)
-{
-    OHOS_TaskQueue *prev = NULL;
-
-    SDL_assert(g_ohos_task_queues != NULL);
-    SDL_assert(g_ohos_task_queues_lock != NULL);
-
-    SDL_LockMutex(g_ohos_task_queues_lock);
-    prev = g_ohos_task_queues;
-    if (prev == queue) {
-        g_ohos_task_queues = queue->next;
-    } else {
-        OHOS_TaskQueue *cur = prev->next;
-        while (cur != queue) {
-            prev = cur;
-            cur = cur->next;
-        }
-        prev->next = queue->next;
-    }
-    SDL_UnlockMutex(g_ohos_task_queues_lock);
-    queue->next = NULL;
-}
-
-static void OHOS_TaskQueue_Release(OHOS_TaskQueue *queue)
-{
-    if (queue == NULL) {
-        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_TaskQueue_Release: queue is NULL, nothing to release");
-        return;
-    }
-    if (queue->lock != NULL) {
-        SDL_DestroyMutex(queue->lock);
-        queue->lock = NULL;
-    }
-    SDL_free(queue);
-}
-
-/* ---- 3.2 Module: TaskQueue ------------------------------------------------ */
-
-/* .. 3.1.0 macros && structs .......................................... */
-
-typedef struct OHOS_TaskQueue
-{
-    OHOS_TaskKey key;
-    SDL_bool busy;
-    SDL_mutex *lock;
-    OHOS_Task *pending_head;
-    OHOS_Task *pending_tail;
-
-    struct OHOS_TaskQueue *next;
-} OHOS_TaskQueue;
-
-/* .. 3.1.1 fields ..................................................... */
-
-static OHOS_TaskQueue          *g_ohos_task_queues = NULL;
-
-/* .. 3.1.2 forward declarations ...................................................... */
-
-static void OHOS_JS_Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
-
-static void OHOS_JS_Storage_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
-
-/* .. 3.1.3 registeration .............................................. */
-
-/* .. 3.1.4 invocation ................................................. */
-
-static OHOS_Task *OHOS_TaskQueue_Dequeue(OHOS_TaskQueue *queue)
-{
-    OHOS_Task *task = NULL;
-
-    SDL_LockMutex(queue->lock);
-    if (queue->pending_head != NULL) {
-        task = (OHOS_Task *)queue->pending_head;
-        queue->pending_head = queue->pending_head->common.next;
-        if (queue->pending_head == NULL) {
-            queue->pending_tail = NULL;
-        } else {
-            SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
-                         "OHOS_TaskQueue_Dequeue: more tasks are pending (type(%u) id(%u))",
-                         (unsigned int)queue->key.type, (unsigned int)queue->key.id);
-        }
-    } else {
-        SDL_LogDebug(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_TaskQueue_Dequeue: the queue is empty (type(%u) id(%u))",
-                     (unsigned int)queue->key.type, (unsigned int)queue->key.id);
-    }
-    SDL_UnlockMutex(queue->lock);
-    return task;
-}
-
-static void OHOS_TaskQueue_Enqueue(OHOS_TaskQueue *queue, OHOS_Task *task)
-{
-    task->common.next = NULL;
-    SDL_LockMutex(queue->lock);
-    if (queue->pending_tail != NULL) {
-        queue->pending_tail->common.next = task;
-        queue->pending_tail = task;
-    } else {
-        queue->pending_tail = task;
-        queue->pending_head = task;
-    }
-    SDL_UnlockMutex(queue->lock);
-}
-
-static void OHOS_JS_TaskQueue_Activate(napi_env env, napi_value js_cb, void *context, void *data)
-{
-    OHOS_TaskQueue *queue = (OHOS_TaskQueue *)data;
-
-    if (queue == NULL) {
-        SDL_LogWarn();
-        return;
-    }
-
-    SDL_assert(queue->lock != NULL);
-    SDL_LockMutex(queue->lock);
-    if (queue->busy) {
         SDL_UnlockMutex(queue->lock);
-        SDL_LogDebug();
         return;
-    } else {
-        queue->busy = SDL_TRUE;
     }
-    SDL_UnlockMutex(queue->lock);
-    switch (queue->key.type) {
-        case OHOS_Task_Window:
-            OHOS_JS_Window_ActivateTask(env, queue);
-            break;
-        case OHOS_Task_Storage:
-            OHOS_JS_Storage_ActivateTask(env, queue);
+
+    switch (task->window.cmd) {
+        case OHOS_WINDOW_SET_POS:
+            promise = OHOS_JS_Window_RunSetPos(env, task);
             break;
         default:
+            SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                        "OHOS_JS_Window_ActivateTask: unknown command %u",
+                        (unsigned int)task->window.cmd);
             break;
     }
-}
 
-static int OHOS_ThreadSafeFunction_TaskCall(OHOS_Task *task, Uint32 timeout_ms)
-{
-    if (g_ohos_js_tasks_tsf == NULL) {
-        return SDL_SetError("the JS task thread-safe function is not ready");
-    }
-}
-
-/* ============================================= 1. Common end ================================================= */
-
-/* ============================================= 2. Tool start ================================================= */
-
-/* ---- 2.0 Module macros && structs ----------------------------------------- */
-
-/* ---- 2.1 Module: NodeContnet ---------------------------------------------- */
-
-/* .. 2.1.1 Callbacks .................................................. */
-
-
-static void OHOS_Node_PushFocusEvent(ArkUI_NodeEvent *event, SDL_bool focused)
-{
-    SDL_Event sdl_event;
-    Uint32 sdl_window_id;
-
-    sdl_window_id = (Uint32)(uintptr_t)OH_ArkUI_NodeEvent_GetUserData(event);
-    if (sdl_window_id == 0) {
+    if (promise == NULL) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "");
+        OHOS_Window_ReleaseTask(task);
+        OHOS_JS_Window_ActivateTask(env, queue);
         return;
     }
 
-    SDL_zero(sdl_event);
-    sdl_event.type = OHOS_EVENT_WINDOW;
-    sdl_event.user.code = OHOS_WINDOW_EVENT_FOCUS_CHANGED;
-    sdl_event.user.windowID = sdl_window_id;
-    sdl_event.user.data1 = (void *)(intptr_t)focused;
-    OHOS_EventQueue_Post(&sdl_event);
+    OHOS_Tool_PromiseFinally(env, promise, OHOS_JS_Window_OnTaskDone, task, NULL);
 }
-
-/* ---- 2.2 Module tools ----------------------------------------------------- */
-
-/* ---- 2.3 Registeration ---------------------------------------------------- */
-
-/* ---- 2.4 Invocation ------------------------------------------------------- */
-
-/* ============================================= 2. Tool end =================================================== */
-
-/* ============================================= 3. Factory start ============================================== */
-
-/* ---- 3.0 Module macros && structs ----------------------------------------- */
-
-#define OHOS_FACTORY_MAX             8
-#define OHOS_FACTORY_REQUEST_TIMEOUT 5000
-
-typedef struct
-{
-    char name[64];
-    napi_ref ref;
-} OHOS_FactoryEntry;
-
-/* ---- 3.1 Moudle fields ---------------------------------------------------- */
-
-static OHOS_FactoryEntry        g_ohos_factories[OHOS_FACTORY_MAX];
-static size_t                   g_ohos_factory_count = 0;
-
-/* ---- 3.2 Module tools ----------------------------------------------------- */
-
-static int  OHOS_JS_Factory_Tool_Check (napi_env env, napi_value factories)
-{
-    napi_valuetype type = napi_undefined;
-
-    if (factories == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_JS_Factory_Check: the ArkTS factories are missing");
-        return -1;
-    }
-    napi_typeof(env, factories, &type);
-    if (type != napi_object) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, 
-                     "OHOS_JS_Factory_Check: the ArkTS factories are not an object (type=%d)", 
-                     (int)type);
-        return -1;
-    }
-    if (g_ohos_factory_count != 0) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, 
-                    "OHOS_JS_Factory_Check: the factories were already initialized, cleaning up");
-        return -1;
-    }
-
-    return 0;
-}
-
-/* ---- 3.3 Registeration ---------------------------------------------------- */
-
-static int  OHOS_JS_Factory_Init(napi_env env, napi_value factories)
-{
-    napi_value names = NULL;
-    uint32_t count = 0;
-    
-    if (OHOS_JS_Factory_Tool_Check(env, factories)) {
-        return -1;
-    }
-    napi_get_property_names(env, factories, &names);
-    napi_get_array_length(env, names, &count);
-
-    for (uint32_t i = 0; i < count; ++i) {
-        napi_value key = NULL, value = NULL;
-        napi_valuetype type = napi_undefined;
-        OHOS_FactoryEntry *entry;
-        size_t written = 0;
-
-        napi_get_element(env, names, i, &key);
-        napi_get_property(env, factories, key, &value);
-        napi_typeof(env, value, &type);
-        if (type != napi_function) {
-            continue;
-        }
-        if (g_ohos_factory_count >= SDL_arraysize(g_ohos_factories)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "OHOS_JS_Factory_Init: the factory table is full");
-            return -1;
-        }
-        entry = &g_ohos_factories[g_ohos_factory_count];
-        napi_get_value_string_utf8(env, key, entry->name, sizeof(entry->name), &written);
-        
-        napi_create_reference(env, value, 1, &entry->ref);
-        ++g_ohos_factory_count;
-    }
-    return 0;
-}
-
-static void OHOS_JS_Factory_Quit(napi_env env)
-{
-    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
-        if (g_ohos_factories[i].ref != NULL) {
-            napi_delete_reference(env, g_ohos_factories[i].ref);
-            g_ohos_factories[i].ref = NULL;
-        }
-    }
-    SDL_zero(g_ohos_factories);
-    g_ohos_factory_count = 0;
-}
-
-/* ---- 3.4 Invocation ------------------------------------------------------- */
-
-static napi_value OHOS_JS_Factory_CallRecord(napi_env env, const char *name)
-{
-    napi_value factory = NULL;
-    napi_value record = NULL;
-    napi_valuetype type = napi_undefined;
-    bool found = false;
-    
-    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
-        if (SDL_strcmp(g_ohos_factories[i].name, name) == 0) {
-            if (napi_get_reference_value(env, g_ohos_factories[i].ref, &factory) != napi_ok ||
-                factory == NULL) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "OHOS_JS_Factory_CallRecord: the reference of '%s' cannot be resolved", name);
-                break;
-            }
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_JS_Factory_CallRecord: no factory named '%s'", name);
-        /* FIXME: Perhaps it's not a fatal mistake? */
-        return NULL;
-    }
-
-    napi_call_function(env, factory, factory, 0, NULL, &record);
-    napi_typeof(env, record, &type);
-    if (type != napi_object) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_JS_Factory_CallRecord: '%s' did not return an object", name);
-        return NULL;
-    }
-    return record;
-}
-
-static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const char *name, napi_value *argv, size_t argc)
-{
-    napi_value retval = NULL;
-    napi_value record = NULL;
-    napi_value fn = NULL;
-    napi_valuetype type = napi_undefined;
-
-    SDL_assert(env != NULL);
-    if (bucket == NULL || name == NULL) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_JS_Factory_Call: the bucket or the name is missing");
-        return NULL;
-    }
-    record = OHOS_JS_Factory_CallRecord(env, bucket);
-    if (record == NULL) {
-        /* CallRecord already reported why the factory could not be called. */
-        return NULL;
-    }
-    napi_get_named_property(env, record, name, &fn);
-    napi_typeof(env, fn, &type);
-    if (type != napi_function) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "OHOS_JS_Factory_Call: '%s.%s' is missing or not a function",
-                    bucket, name);
-        return NULL;
-    }
-
-    napi_call_function(env, record, fn, argc, argv, &retval);
-    return retval;
-}
-
-/* ============================================= 3. Factory end ================================================ */
-
-/* ============================================= 4. Application start ========================================== */
-
-/* ---- 3.0 Module macros && structs ----------------------------------------- */
-
-#define OHOS_APP_LIBRARY_DEFAULT     "libmain.so"
-
-/* ---- 3.1 Moudle fields ---------------------------------------------------- */
-
-/* ---- 3.2 Module tools ----------------------------------------------------- */
-
-/* ---- 3.3 Registeration ---------------------------------------------------- */
-
-/* ---- 3.4 Invocation ------------------------------------------------------- */
-
-/* ============================================= 4. Application end ============================================ */
-
-/* ============================================= 5. Storage start ============================================== */
-
-/* ---- 3.0 Module macros && structs ----------------------------------------- */
-
-#define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
-
-/* ---- 3.1 Moudle fields ---------------------------------------------------- */
-
-/* ---- 3.2 Module tools ----------------------------------------------------- */
-
-/* ---- 3.3 Registeration ---------------------------------------------------- */
-
-/* ---- 3.4 Invocation ------------------------------------------------------- */
-
-/* ============================================= 5. Storage end ================================================ */
-
-/* ============================================= 6. Window start =============================================== */
-
-/* ---- 3.0 Module macros && structs ----------------------------------------- */
-
-#define OHOS_WINDOW_CREATE_TIMEOUT   5000
-#define OHOS_WINDOW_SUBWINDOW_TITLE "default_title"
-#define OHOS_WINDOW_SUBWINDOW_NAME  "sdl2_default"
-
-typedef enum
-{
-    OHOS_WINDOW_CREATE,
-    OHOS_WINDOW_DESTROY,
-    OHOS_WINDOW_SET_SIZE,
-    OHOS_WINDOW_SET_POS,
-    OHOS_WINDOW_SET_TITLE,
-    OHOS_WINDOW_SET_FULLSCREEN,
-    OHOS_WINDOW_SHOW,
-    OHOS_WINDOW_SET_BORDERED,
-    OHOS_WINDOW_MAXIMIZE,
-    OHOS_WINDOW_MINIMIZE,
-    OHOS_WINDOW_RESTORE,
-    OHOS_WINDOW_RAISE,
-    OHOS_WINDOW_SET_INPUT_FOCUS,
-    OHOS_WINDOW_SET_MINIMUM_SIZE,
-    OHOS_WINDOW_SET_MAXIMUM_SIZE,
-    OHOS_WINDOW_SET_RESIZABLE
-} OHOS_WindowCommand;
-
-/* ---- 3.1 Moudle fields ---------------------------------------------------- */
-
-static char g_ohos_window_page_name[256] = "pages/MainWindowPage";
-
-/* ---- 3.2 Module tools ----------------------------------------------------- */
-
-/**
- * \brief Fills, queues and submits a window task.
- *
- * The task is taken from the queue keyed by \c sdl_window_id and the JS thread
- * is woken up to process it.
- *
- * \param sdl_window_id the SDL window id; also the id of the queue.
- * \param cmd the command the JS thread has to execute.
- * \param data1 first command argument, or NULL when the command needs none.
- * \param data2 second command argument, or NULL when the command needs none.
- * \returns 0 on success, -1 on failure with the reason stored via SDL_SetError.
- */
-static int OHOS_Window_SubmitTask(Uint32 sdl_window_id, OHOS_WindowCommand cmd, void *data1, void *data2)
-{
-    OHOS_Task *task = NULL;
-    OHOS_TaskQueue *queue = NULL;
-
-    task = (OHOS_Task *)SDL_calloc(1, sizeof(OHOS_Task));
-    if (task == NULL) {
-        return SDL_OutOfMemory();
-    }
-    task->key.type = OHOS_Task_Window;
-    task->key.id = sdl_window_id;
-    task->window.cmd = cmd;
-    task->window.data1 = data1;
-    task->window.data2 = data2;
-
-    queue = OHOS_TaskQueue_Get(task->key);
-    if (queue == NULL) {
-        SDL_free(task);
-        return SDL_SetError("the window task queue is not available");
-    }
-
-    /* From here on the task belongs to the JS thread. */
-    OHOS_TaskQueue_Enqueue(queue, task);
-
-    if (napi_call_threadsafe_function(g_ohos_js_tasks_tsf, queue, napi_tsfn_blocking) != napi_ok) {
-        /* The task is queued already; the next submission processes it. */
-        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
-                    "OHOS_Window_SubmitTask: cannot wake the JS thread");
-    }
-    return 0;
-}
-
-/* ---- 3.3 Registeration ---------------------------------------------------- */
-
-/* ---- 3.4 Invocation ------------------------------------------------------- */
-
-/* .. 3.4.1 JS-Thread .................................................. */
 
 /* .. 3.4.2 SDL-Thread ................................................. */
 
 int OHOS_Window_Create(Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y, SDL_bool resizable)
 {
+    OHOS_TaskKey key;
     SDL_sem *sem = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_status status;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+    if (OHOS_TaskQueue_Request(key)) {
+        return -1;
+    }
+
     sem = SDL_CreateSemaphore(0);
-    if (request == NULL || sem == NULL) {
-        SDL_DestroySemaphore(sem);
-        SDL_free(request);
+    if (sem == NULL) {
         return SDL_OutOfMemory();
     }
-    request->cmd = OHOS_WINDOW_CREATE;
-    request->sdl_window_id = sdl_window_id;
-    request->bordered = bordered;
-    request->width = width;
-    request->height = height;
-    request->pos_x = pos_x;
-    request->pos_y = pos_y;
-    request->resizable = resizable;
-    request->sem = sem;
-    status = napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Window_Create push status=%d", (int)status);
-    if (status != napi_ok) {
+
+    if (OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_CREATE, NULL, NULL, NULL) != 0 ||
+        OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_SET_SIZE, (void *)(intptr_t)width, (void *)(intptr_t)height, NULL) != 0 ||
+        OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_SET_POS, (void *)(intptr_t)pos_x, (void *)(intptr_t)pos_y, NULL) != 0 ||
+        OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_SET_BORDERED, (void *)(intptr_t)bordered, NULL, sem) != 0) {
         SDL_DestroySemaphore(sem);
-        SDL_free(request);
-        return SDL_SetError("OHOS window channel closed");
+        return -1;
     }
+
     if (SDL_SemWaitTimeout(sem, OHOS_WINDOW_CREATE_TIMEOUT) != 0) {
         return SDL_SetError("OHOS window creation timed out");
     }
@@ -2245,7 +2245,8 @@ void OHOS_Window_SetPos(Uint32 sdl_window_id, int pos_x, int pos_y)
     if (OHOS_Window_SubmitTask(sdl_window_id,
                                OHOS_WINDOW_SET_POS,
                                (void *)(intptr_t)pos_x,
-                               (void *)(intptr_t)pos_y) != 0) {
+                               (void *)(intptr_t)pos_y,
+                               NULL) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
                     "OHOS_Window_SetPos: %s", SDL_GetError());
     }
@@ -2256,7 +2257,8 @@ void OHOS_Window_SetSize(Uint32 sdl_window_id, int width, int height)
     if (OHOS_Window_SubmitTask(sdl_window_id,
                                OHOS_WINDOW_SET_SIZE,
                                (void *)(intptr_t)width,
-                               (void *)(intptr_t)height) != 0) {
+                               (void *)(intptr_t)height,
+                               NULL) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
                     "OHOS_Window_SetSize: %s", SDL_GetError());
     }
@@ -2267,6 +2269,7 @@ void OHOS_Window_SetBordered(Uint32 sdl_window_id, SDL_bool bordered)
     if (OHOS_Window_SubmitTask(sdl_window_id,
                                OHOS_WINDOW_SET_BORDERED,
                                (void *)(intptr_t)bordered,
+                               NULL,
                                NULL) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
                     "OHOS_Window_SetBordered: %s", SDL_GetError());
@@ -2284,7 +2287,7 @@ void OHOS_Window_SetTitle(Uint32 sdl_window_id, const char *title)
                     sdl_window_id);
         return;
     }
-    if (OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_SET_TITLE, copy, NULL) != 0) {
+    if (OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_SET_TITLE, copy, NULL, NULL) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
                     "OHOS_Window_SetTitle: %s", SDL_GetError());
         SDL_free(copy);      /* 未入队，归属仍在 SDL 线程 */
@@ -2533,9 +2536,6 @@ int OHOS_Window_Flash(Uint32 sdl_window_id, SDL_FlashOperation operation)
 
     return SDL_Unsupported();
 }
-
-static void OHOS_JS_Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue)
-{}
 
 /* ============================================= 6. Window end ================================================= */
 
