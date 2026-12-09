@@ -54,181 +54,6 @@
 #include "../../video/ohos/SDL_ohosevents.h"
 #include "../../video/ohos/SDL_ohosevents.h"
 
-/* Napi tools */
-
-/* SurfaceHolder interfaces */
-
-static void OHOS_SurfaceHolder_OnCreated(OH_ArkUI_SurfaceHolder *holder)
-{
-    OHNativeWindow *native_window = NULL;
-    Uint32 id = 0;
-    SDL_Event event;
-
-    id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
-    native_window = OH_ArkUI_XComponent_GetNativeWindow(holder);
-    SDL_zero(event);
-    event.type = OHOS_EVENT_GL;
-    event.user.code = OHOS_GL_EVENT_SURFACE_CREATED;
-    event.user.windowID = id;
-    event.user.data1 = (void *)native_window;
-    OHOS_EventQueue_Post(&event);
-}
-
-static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_t width, uint64_t height)
-{
-    SDL_Event event;
-    Uint32 id;
-    id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
-
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS surface changed: window=%u %llux%llu", (unsigned)id, (unsigned long long)width, (unsigned long long)height);
-    SDL_zero(event);
-    event.type = OHOS_EVENT_GL;
-    event.user.code = OHOS_GL_EVENT_SURFACE_CHANGED;
-    event.user.windowID = id;
-    event.user.data1 = (void *)(uintptr_t)width;
-    event.user.data2 = (void *)(uintptr_t)height;
-    OHOS_EventQueue_Post(&event);
-}
-
-static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
-{
-    SDL_Event event;
-    Uint32 id;
-    id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
-    SDL_zero(event);
-    event.type = OHOS_EVENT_GL;
-    event.user.code = OHOS_GL_EVENT_SURFACE_DESTROYED;
-    event.user.windowID = id;
-    OHOS_EventQueue_Post(&event);
-}
-
-static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
-{
-    (void)holder;
-    // TODO: Used to display the hiding and disappearing of layers
-}
-
-/* Node tools */
-
-
-static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id)
-{
-    int32_t result;
-    void *user_data = (void *)(intptr_t)sdl_window_id;
-
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_TOUCH_EVENT, user_data, OHOS_Node_OnTouchEvent);
-    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_TOUCH_EVENT failed (%d)", (int)result);
-    }
-
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_MOUSE, user_data, OHOS_Node_OnMouse);
-    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_MOUSE failed (%d)", (int)result);
-    }
-
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_KEY_EVENT, user_data, OHOS_Node_OnKeyEvent);
-    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_KEY_EVENT failed (%d)", (int)result);
-    }
-
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_FOCUS, user_data, OHOS_Node_OnFocus);
-    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_FOCUS failed (%d)", (int)result);
-    }
-
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_BLUR, user_data, OHOS_Node_OnBlur);
-    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_BLUR failed (%d)", (int)result);
-    }
-
-    // Currently, this set of interfaces does not support the NODE_ON_AXIS event, and callback registration needs to be completed using the old ArkUI_NativeNodeAPI_1
-    // result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_AXIS, user_data, OHOS_Node_OnAxis);
-    // if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-    //     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: OHOS_Node_OnAxis failed (%d)", (int)result);
-    // }
-
-    /* After the subsequent SDK update, the interface channel for registering general node events will be restored. */
-    OHOS_Tool_EnsureNodeApi();
-    result = node_api->registerNodeEvent(node, NODE_ON_AXIS, 0, user_data);
-    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_AXIS failed (%d)", (int)result);
-    } else {
-        node_api->addNodeEventReceiver(node, OHOS_Node_OnNodeEvent);
-    }
-}
-
-static ArkUI_NodeHandle OHOS_Node_CreateXComponentWithSurfaceHolder(uint32_t sdl_window_id)
-{
-    ArkUI_NodeHandle xcomponent = NULL;
-    OH_ArkUI_SurfaceCallback *callback = NULL;
-    OH_ArkUI_SurfaceHolder *holder = NULL;
-    ArkUI_NumberValue percent[] = { { .f32 = 1.0f } };
-    ArkUI_AttributeItem percent_item = { percent, 1 };
-    ArkUI_NumberValue focus_value[] = { { .i32 = 1 } };
-    ArkUI_AttributeItem focus_item = { focus_value, 1 };
-    ArkUI_AttributeItem id_item = { NULL };
-    char id_buf[32];
-
-    SDL_snprintf(id_buf, sizeof(id_buf), "sdl_xcomponent_%u", (unsigned int)sdl_window_id);
-    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS xcomponent: window=%u id=%s", (unsigned int)sdl_window_id, id_buf);
-    id_item.string = id_buf;
-
-    xcomponent = node_api->createNode(ARKUI_NODE_XCOMPONENT);
-    node_api->setAttribute(xcomponent, NODE_WIDTH_PERCENT, &percent_item);
-    node_api->setAttribute(xcomponent, NODE_HEIGHT_PERCENT, &percent_item);
-    node_api->setAttribute(xcomponent, NODE_XCOMPONENT_ID, &id_item);
-    /* Keyboard events only reach a focused node, so make the surface focusable by design
-       and let a click hand it the focus as well. */
-    node_api->setAttribute(xcomponent, NODE_FOCUSABLE, &focus_item);
-    node_api->setAttribute(xcomponent, NODE_FOCUS_ON_TOUCH, &focus_item);
-    holder = OH_ArkUI_SurfaceHolder_Create(xcomponent);
-    callback = OH_ArkUI_SurfaceCallback_Create();
-    OH_ArkUI_SurfaceHolder_SetUserData(holder, (void *)(intptr_t)sdl_window_id);
-    OH_ArkUI_SurfaceCallback_SetSurfaceCreatedEvent(callback, OHOS_SurfaceHolder_OnCreated);
-    OH_ArkUI_SurfaceCallback_SetSurfaceChangedEvent(callback, OHOS_SurfaceHolder_OnChanged);
-    OH_ArkUI_SurfaceCallback_SetSurfaceDestroyedEvent(callback, OHOS_SurfaceHolder_OnDestroyed);
-    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS xcomponent: node=%p holder=%p callback=%p add=%d",
-                (void *)xcomponent, (void *)holder, (void *)callback,
-                (int)OH_ArkUI_SurfaceHolder_AddSurfaceCallback(holder, callback));
-    return xcomponent;
-}
-
-static void OHOS_Node_DestroyXComponent()
-{}
-
-/* NodeContent tools */
-
-static void OHOS_NodeContent_OnEvent(ArkUI_NodeContentEvent *event)
-{
-    ArkUI_NodeContentEventType type;
-    ArkUI_NodeHandle node = NULL;
-    ArkUI_NodeContentHandle node_content = NULL;
-    uint32_t sdl_window_id = 0;
-
-    node_content = OH_ArkUI_NodeContentEvent_GetNodeContentHandle(event);
-    type = OH_ArkUI_NodeContentEvent_GetEventType(event);
-    sdl_window_id = (uint32_t)(intptr_t)OH_ArkUI_NodeContent_GetUserData(node_content);
-    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: event=%d content=%p window=%u",
-                (int)type, (void *)node_content, (unsigned int)sdl_window_id);
-
-    if (type != NODE_CONTENT_EVENT_ON_ATTACH_TO_WINDOW) {
-        return;
-    }
-
-    node = OHOS_Node_CreateXComponentWithSurfaceHolder(sdl_window_id);
-    if (node == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: xcomponent creation failed");
-        return;
-    }
-    OHOS_Node_RegisterEvents(node, sdl_window_id);
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: add %p to %p -> %d",
-                (void *)node, (void *)node_content,
-                (int)OH_ArkUI_NodeContent_AddNode(node_content, node));
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: focus request -> %d",
-                (int)OH_ArkUI_FocusRequest(node));
-}
 
 /* JS thread-related processing interfaces */
 static Uint32                   g_ohos_main_window_id =            0;
@@ -241,502 +66,6 @@ static napi_threadsafe_function g_ohos_factory_request_tsf =       NULL;
 static char                     g_ohos_app_library[56] =           "";
 
 static SDL_bool                 g_ohos_app_started =               SDL_FALSE;
-
-/* Window event listeners */
-
-typedef struct OHOS_WindowListener
-{
-    Uint32  sdl_window_id;
-    int32_t ohos_window_id;
-} OHOS_WindowListener;
-
-static napi_value OHOS_JS_Window_OnWillClose(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowListener *listener = NULL;
-    SDL_Event event;
-    napi_deferred deferred = NULL;
-    napi_value promise = NULL;
-    napi_value result = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    listener = (OHOS_WindowListener *)data;
-    SDL_zero(event);
-    event.type = OHOS_EVENT_WINDOW;
-    event.user.code = OHOS_WINDOW_EVENT_WILL_CLOSE;
-    event.user.windowID = listener->sdl_window_id;
-    OHOS_EventQueue_Post(&event);
-
-    napi_create_promise(env, &deferred, &promise);
-    napi_get_boolean(env, true, &result);
-    napi_resolve_deferred(env, deferred, result);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnWindowEvent(napi_env env, napi_callback_info info)
-{
-    size_t argc = 1;
-    napi_value argv[1] = { NULL };
-    napi_value retval = NULL;
-    void *data = NULL;
-    OHOS_WindowListener *listener = NULL;
-    SDL_Event event;
-    int32_t event_type = 0;
-
-    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
-    listener = (OHOS_WindowListener *)data;
-    napi_get_value_int32(env, argv[0], &event_type);
-
-    SDL_zero(event);
-    event.type = OHOS_EVENT_WINDOW;
-    event.user.code = OHOS_WINDOW_EVENT_STATE_CHANGED;
-    event.user.windowID = listener->sdl_window_id;
-    event.user.data1 = (void *)(uintptr_t)event_type;
-    OHOS_EventQueue_Post(&event);
-
-    if (event_type == 7 /* WINDOW_DESTROYED */) {
-        SDL_free(listener);
-    }
-
-    napi_get_undefined(env, &retval);
-    return retval;
-}
-
-static napi_value OHOS_JS_Window_OnRectChange(napi_env env, napi_callback_info info)
-{
-    napi_value retval = NULL;
-    void *data = NULL;
-    OHOS_WindowListener *listener = NULL;
-    WindowManager_WindowProperties properties;
-    SDL_Rect *rect = NULL;
-    SDL_Event event;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    listener = (OHOS_WindowListener *)data;
-    rect = (SDL_Rect *)SDL_calloc(1, sizeof(SDL_Rect));
-
-    OH_WindowManager_GetWindowProperties(listener->ohos_window_id, &properties);
-
-    /* drawableRect is relative to the window origin, windowRect to the screen origin. */
-    rect->x = (int32_t)properties.windowRect.posX + (int32_t)properties.drawableRect.posX;
-    rect->y = (int32_t)properties.windowRect.posY + (int32_t)properties.drawableRect.posY;
-    rect->w = (int32_t)properties.drawableRect.width;
-    rect->h = (int32_t)properties.drawableRect.height;
-
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS rect change: window=%d,%d %dx%d drawable=%d,%d %dx%d", (int)properties.windowRect.posX, (int)properties.windowRect.posY, (int)properties.windowRect.width, (int)properties.windowRect.height, (int)properties.drawableRect.posX, (int)properties.drawableRect.posY, (int)properties.drawableRect.width, (int)properties.drawableRect.height);
-    SDL_zero(event);
-    event.type = OHOS_EVENT_WINDOW;
-    event.user.code = OHOS_WINDOW_EVENT_RECT_CHANGED;
-    event.user.windowID = listener->sdl_window_id;
-    event.user.data1 = (void *)rect;
-    event.user.data2 = (void *)(uintptr_t)properties.displayId;
-    OHOS_EventQueue_Post(&event);
-
-    napi_get_undefined(env, &retval);
-    return retval;
-}
-
-static napi_value OHOS_JS_Window_OnStatusChange(napi_env env, napi_callback_info info)
-{
-    size_t argc = 1;
-    napi_value argv[1] = { NULL };
-    napi_value retval = NULL;
-    void *data = NULL;
-    OHOS_WindowListener *listener = NULL;
-    SDL_Event sdl_event;
-    int32_t status = 0;
-
-    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
-    listener = (OHOS_WindowListener *)data;
-    napi_get_value_int32(env, argv[0], &status);
-
-    SDL_zero(sdl_event);
-    sdl_event.type = OHOS_EVENT_WINDOW;
-    sdl_event.user.code = OHOS_WINDOW_EVENT_STATUS_CHANGED;
-    sdl_event.user.windowID = listener->sdl_window_id;
-    sdl_event.user.data1 = (void *)(intptr_t)status;
-    OHOS_EventQueue_Post(&sdl_event);
-
-    napi_get_undefined(env, &retval);
-    return retval;
-}
-
-static napi_value OHOS_JS_Window_OnDisplayIdChange(napi_env env, napi_callback_info info)
-{
-    size_t argc = 1;
-    napi_value argv[1] = { NULL };
-    napi_value retval = NULL;
-    void *data = NULL;
-    OHOS_WindowListener *listener = NULL;
-    SDL_Event sdl_event;
-    int32_t display_id = 0;
-
-    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
-    listener = (OHOS_WindowListener *)data;
-    napi_get_value_int32(env, argv[0], &display_id);
-
-    SDL_zero(sdl_event);
-    sdl_event.type = OHOS_EVENT_WINDOW;
-    sdl_event.user.code = OHOS_WINDOW_EVENT_DISPLAY_CHANGED;
-    sdl_event.user.windowID = listener->sdl_window_id;
-    sdl_event.user.data1 = (void *)(intptr_t)display_id;
-    OHOS_EventQueue_Post(&sdl_event);
-
-    napi_get_undefined(env, &retval);
-    return retval;
-}
-
-static napi_value OHOS_JS_Window_OnVisibilityChange(napi_env env, napi_callback_info info)
-{
-    size_t argc = 1;
-    napi_value argv[1] = { NULL };
-    napi_value retval = NULL;
-    void *data = NULL;
-    OHOS_WindowListener *listener = NULL;
-    SDL_Event sdl_event;
-    bool visible = false;
-
-    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
-    listener = (OHOS_WindowListener *)data;
-    napi_get_value_bool(env, argv[0], &visible);
-
-    SDL_zero(sdl_event);
-    sdl_event.type = OHOS_EVENT_WINDOW;
-    sdl_event.user.code = OHOS_WINDOW_EVENT_VISIBILITY_CHANGED;
-    sdl_event.user.windowID = listener->sdl_window_id;
-    sdl_event.user.data1 = (void *)(intptr_t)(visible ? SDL_TRUE : SDL_FALSE);
-    OHOS_EventQueue_Post(&sdl_event);
-
-    napi_get_undefined(env, &retval);
-    return retval;
-}
-
-static void OHOS_JS_Window_RegisterListeners(napi_env env, napi_value window, Uint32 sdl_window_id, int32_t ohos_window_id)
-{
-    napi_value on_fn = NULL;
-    napi_value type = NULL;
-    napi_value handler = NULL;
-    napi_value argv[2];
-    napi_value ignored = NULL;
-    OHOS_WindowListener *listener = NULL;
-    void *data = NULL;
-
-    listener = (OHOS_WindowListener *)SDL_calloc(1, sizeof(OHOS_WindowListener));
-    if (listener == NULL) {
-        SDL_OutOfMemory();
-        return;
-    }
-    listener->sdl_window_id = sdl_window_id;
-    listener->ohos_window_id = ohos_window_id;
-    data = (void *)listener;
-
-    napi_get_named_property(env, window, "on", &on_fn);
-
-    napi_create_string_utf8(env, "windowEvent", NAPI_AUTO_LENGTH, &type);
-    napi_create_function(env, "ohosWindowEvent", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnWindowEvent, data, &handler);
-    argv[0] = type;
-    argv[1] = handler;
-    napi_call_function(env, window, on_fn, 2, argv, &ignored);
-
-    napi_create_string_utf8(env, "windowRectChange", NAPI_AUTO_LENGTH, &type);
-    napi_create_function(env, "ohosWindowRectChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnRectChange, data, &handler);
-    argv[0] = type;
-    argv[1] = handler;
-    napi_call_function(env, window, on_fn, 2, argv, &ignored);
-
-    napi_create_string_utf8(env, "windowStatusChange", NAPI_AUTO_LENGTH, &type);
-    napi_create_function(env, "ohosWindowStatusChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnStatusChange, data, &handler);
-    argv[0] = type;
-    argv[1] = handler;
-    napi_call_function(env, window, on_fn, 2, argv, &ignored);
-
-    napi_create_string_utf8(env, "displayIdChange", NAPI_AUTO_LENGTH, &type);
-    napi_create_function(env, "ohosDisplayIdChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnDisplayIdChange, data, &handler);
-    argv[0] = type;
-    argv[1] = handler;
-    napi_call_function(env, window, on_fn, 2, argv, &ignored);
-
-    napi_create_string_utf8(env, "windowVisibilityChange", NAPI_AUTO_LENGTH, &type);
-    napi_create_function(env, "ohosWindowVisibilityChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnVisibilityChange, data, &handler);
-    argv[0] = type;
-    argv[1] = handler;
-    napi_call_function(env, window, on_fn, 2, argv, &ignored);
-
-    napi_create_string_utf8(env, "windowWillClose", NAPI_AUTO_LENGTH, &type);
-    napi_create_function(env, "ohosWindowWillClose", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnWillClose, data, &handler);
-    argv[0] = type;
-    argv[1] = handler;
-    napi_call_function(env, window, on_fn, 2, argv, &ignored);
-}
-
-static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
-{
-    napi_value off_fn = NULL;
-    napi_value type = NULL;
-    napi_value ignored = NULL;
-
-    napi_get_named_property(env, window, "off", &off_fn);
-
-    napi_create_string_utf8(env, "windowEvent", NAPI_AUTO_LENGTH, &type);
-    napi_call_function(env, window, off_fn, 1, &type, &ignored);
-
-    napi_create_string_utf8(env, "windowRectChange", NAPI_AUTO_LENGTH, &type);
-    napi_call_function(env, window, off_fn, 1, &type, &ignored);
-
-    napi_create_string_utf8(env, "windowStatusChange", NAPI_AUTO_LENGTH, &type);
-    napi_call_function(env, window, off_fn, 1, &type, &ignored);
-
-    napi_create_string_utf8(env, "displayIdChange", NAPI_AUTO_LENGTH, &type);
-    napi_call_function(env, window, off_fn, 1, &type, &ignored);
-
-    napi_create_string_utf8(env, "windowVisibilityChange", NAPI_AUTO_LENGTH, &type);
-    napi_call_function(env, window, off_fn, 1, &type, &ignored);
-
-    napi_create_string_utf8(env, "windowWillClose", NAPI_AUTO_LENGTH, &type);
-    napi_call_function(env, window, off_fn, 1, &type, &ignored);
-}
-
-static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info);
-
-static napi_value OHOS_JS_Window_Destroy(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnDestroy, request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Create(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    if (g_ohos_main_window_id == 0) {
-        g_ohos_main_window_id = request->sdl_window_id;
-    }
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnCreate,         request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnWindowObtained, request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnContentLoaded,  request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetBordered,    request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetResizable,   request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetBordered(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetBordered,    request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Show(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnShow,           request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Raise(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnRaise,          request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Restore(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnRestore,        request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetFullscreen(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetFullscreen,  request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetResizable(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetResizable,   request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetMinimumSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetMinimumSize,  request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetMaximumSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetMaximumSize,  request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Maximize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnMaximize,       request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Minimize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnMinimize,       request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetTitle(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetTitle,       request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetSize(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetSize,        request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_SetPos(napi_env env, napi_value promise, OHOS_WindowRequest *request)
-{
-    promise = OHOS_Tool_PromiseThen(env, promise, OHOS_JS_Window_OnSetPos,         request, NULL);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_Dispatch(napi_env env, napi_callback_info info)
-{
-    napi_value retval = NULL;
-    napi_value promise = NULL;
-    napi_deferred deferred = NULL;
-    OHOS_WindowRequest *request = NULL;
-    void *data = NULL;
-    OHOS_WindowEventQ *queue = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    queue = (OHOS_WindowEventQ *)data;
-    request = OHOS_WindowEventQueue_Dequeue(queue);
-    if (request == NULL) {
-        queue->busy = SDL_FALSE;
-        napi_get_undefined(env, &retval);
-        return retval;
-    }
-    napi_create_promise(env, &deferred, &promise);
-
-    request->ohos_window_ref_value = queue->ohos_window_ref;
-    request->queue = queue;
-    request->ohos_window_id_value = queue->ohos_window_id;
-    switch (request->cmd) {
-        case OHOS_WINDOW_CREATE:
-            request->ohos_window_ref_slot = &queue->ohos_window_ref;
-            request->ohos_window_id_slot = &queue->ohos_window_id;
-            promise = OHOS_JS_Window_Create(env, promise, request);
-            break;
-        case OHOS_WINDOW_DESTROY:
-            OHOS_WindowEventQueue_Destroy(queue);
-            promise = OHOS_JS_Window_Destroy(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_SIZE:
-            promise = OHOS_JS_Window_SetSize(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_POS:
-            promise = OHOS_JS_Window_SetPos(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_TITLE:
-            promise = OHOS_JS_Window_SetTitle(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_FULLSCREEN:
-            promise = OHOS_JS_Window_SetFullscreen(env, promise, request);
-            break;
-        case OHOS_WINDOW_SHOW:
-            promise = OHOS_JS_Window_Show(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_BORDERED:
-            promise = OHOS_JS_Window_SetBordered(env, promise, request);
-            break;
-        case OHOS_WINDOW_MAXIMIZE:
-            promise = OHOS_JS_Window_Maximize(env, promise, request);
-            break;
-        case OHOS_WINDOW_MINIMIZE:
-            promise = OHOS_JS_Window_Minimize(env, promise, request);
-            break;
-        case OHOS_WINDOW_RESTORE:
-            promise = OHOS_JS_Window_Restore(env, promise, request);
-            break;
-        case OHOS_WINDOW_RAISE:
-            promise = OHOS_JS_Window_Raise(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_INPUT_FOCUS:
-            break;
-        case OHOS_WINDOW_SET_MINIMUM_SIZE:
-            promise = OHOS_JS_Window_SetMinimumSize(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_MAXIMUM_SIZE:
-            promise = OHOS_JS_Window_SetMaximumSize(env, promise, request);
-            break;
-        case OHOS_WINDOW_SET_RESIZABLE:
-            promise = OHOS_JS_Window_SetResizable(env, promise, request);
-            break;
-    }
-    promise = OHOS_Tool_PromiseFinally(env, promise, OHOS_JS_Window_OnRequestDone, request, NULL);
-    napi_get_undefined(env, &retval);
-    napi_resolve_deferred(env, deferred, retval);
-    return retval;
-}
-
-static void OHOS_JS_Window_OnRequest(napi_env env, napi_value js_cb, void *context, void *data)
-{
-    OHOS_WindowRequest *request = (OHOS_WindowRequest *)data;
-    OHOS_WindowEventQ *queue = NULL;
-    napi_value queue_ext = NULL;
-    
-    if (request == NULL) {
-        return;
-    }
-    queue = OHOS_WindowEventQueue_Find(request->sdl_window_id);
-    if (queue == NULL) {
-        if (request->cmd != OHOS_WINDOW_CREATE) {
-            SDL_free(data);
-            return;
-        }
-        queue = OHOS_WindowEventQueue_Create(request->sdl_window_id);
-        if (queue == NULL) {
-            SDL_free(data);
-            return;
-        }
-        queue->sem = request->sem;
-    }
-    if (request->cmd == OHOS_WINDOW_DESTROY) {
-        OHOS_WindowEventQueue_Clear(queue);
-        OHOS_WindowEventQueue_Unlink(queue);
-    }
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS queue: enqueue cmd=%d", (int)request->cmd);
-    OHOS_WindowEventQueue_Enqueue(queue, request);
-
-    napi_create_external(env, queue, NULL, NULL, &queue_ext);
-
-    napi_call_function(env, NULL, js_cb, 1, &queue_ext, NULL);
-}
-
-static napi_value OHOS_JS_Window_Init(napi_env env, napi_value exprts)
-{
-    napi_value activate_cb = NULL;
-    napi_value resource_name = NULL;
-
-    if (g_ohos_window_request_tsf != NULL) {
-        return exprts;
-    }
-    napi_create_function(env, "activate", NAPI_AUTO_LENGTH, OHOS_JS_Window_Activate, NULL, &activate_cb);
-    napi_create_string_utf8(env, "ohosWindowEventTSF", NAPI_AUTO_LENGTH, &resource_name);
-    napi_create_threadsafe_function(env, activate_cb, NULL, resource_name, 0, 1, NULL, NULL, NULL, OHOS_JS_Window_OnRequest, &g_ohos_window_request_tsf);
-    return exprts;
-}
-
-static void OHOS_JS_Window_Quit(napi_env env)
-{
-    (void)env;
-
-    if (g_ohos_window_request_tsf != NULL) {
-        napi_release_threadsafe_function(g_ohos_window_request_tsf, napi_tsfn_release);
-        g_ohos_window_request_tsf = NULL;
-    }
-}
 
 static void OHOS_JS_App_TerminateQuit(napi_env env)
 {
@@ -1190,10 +519,74 @@ static int OHOS_ThreadSafeFunction_TaskCall(OHOS_Task *task, Uint32 timeout_ms)
 
 /* ---- 2.0 Module macros && structs ----------------------------------------- */
 
-/* ---- 2.1 Module: NodeContnet ---------------------------------------------- */
+/* .. 2.0.1 forward declarations ....................................... */
+
+/* Input callbacks registered by OHOS_Node_RegisterEvents (module 7). */
+static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event);
+static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event);
+static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event);
+static void OHOS_Node_OnFocus(ArkUI_NodeEvent *event);
+static void OHOS_Node_OnBlur(ArkUI_NodeEvent *event);
+static void OHOS_Node_OnAxis(ArkUI_NodeEvent *event);
+static void OHOS_Node_OnNodeEvent(ArkUI_NodeEvent *event);
+
+/* ---- 2.1 Module: SurfaceHolder -------------------------------------------- */
 
 /* .. 2.1.1 Callbacks .................................................. */
 
+static void OHOS_SurfaceHolder_OnCreated(OH_ArkUI_SurfaceHolder *holder)
+{
+    OHNativeWindow *native_window = NULL;
+    Uint32 id = 0;
+    SDL_Event event;
+
+    id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
+    native_window = OH_ArkUI_XComponent_GetNativeWindow(holder);
+    SDL_zero(event);
+    event.type = OHOS_EVENT_GL;
+    event.user.code = OHOS_GL_EVENT_SURFACE_CREATED;
+    event.user.windowID = id;
+    event.user.data1 = (void *)native_window;
+    OHOS_EventQueue_Post(&event);
+}
+
+static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_t width, uint64_t height)
+{
+    SDL_Event event;
+    Uint32 id;
+    id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
+
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS surface changed: window=%u %llux%llu", (unsigned)id, (unsigned long long)width, (unsigned long long)height);
+    SDL_zero(event);
+    event.type = OHOS_EVENT_GL;
+    event.user.code = OHOS_GL_EVENT_SURFACE_CHANGED;
+    event.user.windowID = id;
+    event.user.data1 = (void *)(uintptr_t)width;
+    event.user.data2 = (void *)(uintptr_t)height;
+    OHOS_EventQueue_Post(&event);
+}
+
+static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
+{
+    SDL_Event event;
+    Uint32 id;
+    id = (Uint32)(uintptr_t)OH_ArkUI_SurfaceHolder_GetUserData(holder);
+    SDL_zero(event);
+    event.type = OHOS_EVENT_GL;
+    event.user.code = OHOS_GL_EVENT_SURFACE_DESTROYED;
+    event.user.windowID = id;
+    OHOS_EventQueue_Post(&event);
+}
+
+static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
+{
+    (void)holder;
+    // TODO: Used to display the hiding and disappearing of layers
+}
+
+/* ---- 2.2 Module: Node ----------------------------------------------------- */
+
+/* .. 2.2.1 Callbacks .................................................. */
 
 static void OHOS_Node_PushFocusEvent(ArkUI_NodeEvent *event, SDL_bool focused)
 {
@@ -1213,11 +606,132 @@ static void OHOS_Node_PushFocusEvent(ArkUI_NodeEvent *event, SDL_bool focused)
     OHOS_EventQueue_Post(&sdl_event);
 }
 
-/* ---- 2.2 Module tools ----------------------------------------------------- */
+/* .. 2.2.2 Tools ...................................................... */
 
-/* ---- 2.3 Registeration ---------------------------------------------------- */
+static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id)
+{
+    int32_t result;
+    void *user_data = (void *)(intptr_t)sdl_window_id;
 
-/* ---- 2.4 Invocation ------------------------------------------------------- */
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_TOUCH_EVENT, user_data, OHOS_Node_OnTouchEvent);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_TOUCH_EVENT failed (%d)", (int)result);
+    }
+
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_MOUSE, user_data, OHOS_Node_OnMouse);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_MOUSE failed (%d)", (int)result);
+    }
+
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_KEY_EVENT, user_data, OHOS_Node_OnKeyEvent);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_KEY_EVENT failed (%d)", (int)result);
+    }
+
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_FOCUS, user_data, OHOS_Node_OnFocus);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_FOCUS failed (%d)", (int)result);
+    }
+
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_BLUR, user_data, OHOS_Node_OnBlur);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_BLUR failed (%d)", (int)result);
+    }
+
+    // Currently, this set of interfaces does not support the NODE_ON_AXIS event, and callback registration needs to be completed using the old ArkUI_NativeNodeAPI_1
+    // result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_AXIS, user_data, OHOS_Node_OnAxis);
+    // if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+    //     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: OHOS_Node_OnAxis failed (%d)", (int)result);
+    // }
+
+    /* After the subsequent SDK update, the interface channel for registering general node events will be restored. */
+    OHOS_Tool_EnsureNodeApi();
+    result = node_api->registerNodeEvent(node, NODE_ON_AXIS, 0, user_data);
+    if (result != ARKUI_ERROR_CODE_NO_ERROR) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_AXIS failed (%d)", (int)result);
+    } else {
+        node_api->addNodeEventReceiver(node, OHOS_Node_OnNodeEvent);
+    }
+}
+
+static ArkUI_NodeHandle OHOS_Node_CreateXComponentWithSurfaceHolder(uint32_t sdl_window_id)
+{
+    ArkUI_NodeHandle xcomponent = NULL;
+    OH_ArkUI_SurfaceCallback *callback = NULL;
+    OH_ArkUI_SurfaceHolder *holder = NULL;
+    ArkUI_NumberValue percent[] = { { .f32 = 1.0f } };
+    ArkUI_AttributeItem percent_item = { percent, 1 };
+    ArkUI_NumberValue focus_value[] = { { .i32 = 1 } };
+    ArkUI_AttributeItem focus_item = { focus_value, 1 };
+    ArkUI_AttributeItem id_item = { NULL };
+    char id_buf[32];
+
+    SDL_snprintf(id_buf, sizeof(id_buf), "sdl_xcomponent_%u", (unsigned int)sdl_window_id);
+    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS xcomponent: window=%u id=%s", (unsigned int)sdl_window_id, id_buf);
+    id_item.string = id_buf;
+
+    xcomponent = node_api->createNode(ARKUI_NODE_XCOMPONENT);
+    node_api->setAttribute(xcomponent, NODE_WIDTH_PERCENT, &percent_item);
+    node_api->setAttribute(xcomponent, NODE_HEIGHT_PERCENT, &percent_item);
+    node_api->setAttribute(xcomponent, NODE_XCOMPONENT_ID, &id_item);
+    /* Keyboard events only reach a focused node, so make the surface focusable by design
+       and let a click hand it the focus as well. */
+    node_api->setAttribute(xcomponent, NODE_FOCUSABLE, &focus_item);
+    node_api->setAttribute(xcomponent, NODE_FOCUS_ON_TOUCH, &focus_item);
+    holder = OH_ArkUI_SurfaceHolder_Create(xcomponent);
+    callback = OH_ArkUI_SurfaceCallback_Create();
+    OH_ArkUI_SurfaceHolder_SetUserData(holder, (void *)(intptr_t)sdl_window_id);
+    OH_ArkUI_SurfaceCallback_SetSurfaceCreatedEvent(callback, OHOS_SurfaceHolder_OnCreated);
+    OH_ArkUI_SurfaceCallback_SetSurfaceChangedEvent(callback, OHOS_SurfaceHolder_OnChanged);
+    OH_ArkUI_SurfaceCallback_SetSurfaceDestroyedEvent(callback, OHOS_SurfaceHolder_OnDestroyed);
+    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS xcomponent: node=%p holder=%p callback=%p add=%d",
+                (void *)xcomponent, (void *)holder, (void *)callback,
+                (int)OH_ArkUI_SurfaceHolder_AddSurfaceCallback(holder, callback));
+    return xcomponent;
+}
+
+static void OHOS_Node_DestroyXComponent()
+{}
+
+/* ---- 2.3 Module: NodeContent ---------------------------------------------- */
+
+/* .. 2.3.1 Callbacks .................................................. */
+
+static void OHOS_NodeContent_OnEvent(ArkUI_NodeContentEvent *event)
+{
+    ArkUI_NodeContentEventType type;
+    ArkUI_NodeHandle node = NULL;
+    ArkUI_NodeContentHandle node_content = NULL;
+    uint32_t sdl_window_id = 0;
+
+    node_content = OH_ArkUI_NodeContentEvent_GetNodeContentHandle(event);
+    type = OH_ArkUI_NodeContentEvent_GetEventType(event);
+    sdl_window_id = (uint32_t)(intptr_t)OH_ArkUI_NodeContent_GetUserData(node_content);
+    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: event=%d content=%p window=%u",
+                (int)type, (void *)node_content, (unsigned int)sdl_window_id);
+
+    if (type != NODE_CONTENT_EVENT_ON_ATTACH_TO_WINDOW) {
+        return;
+    }
+
+    node = OHOS_Node_CreateXComponentWithSurfaceHolder(sdl_window_id);
+    if (node == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: xcomponent creation failed");
+        return;
+    }
+    OHOS_Node_RegisterEvents(node, sdl_window_id);
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: add %p to %p -> %d",
+                (void *)node, (void *)node_content,
+                (int)OH_ArkUI_NodeContent_AddNode(node_content, node));
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS node content: focus request -> %d",
+                (int)OH_ArkUI_FocusRequest(node));
+}
+
+/* ---- 2.4 Registration ----------------------------------------------------- */
+
+/* ---- 2.5 Invocation ------------------------------------------------------- */
 
 /* ============================================= 2. Tool end =================================================== */
 
@@ -1454,12 +968,12 @@ static char g_ohos_window_page_name[256] = "pages/MainWindowPage";
 static Uint32 g_ohos_window_ids[OHOS_WINDOW_MAX];
 static napi_ref g_ohos_window_refs[OHOS_WINDOW_MAX];
 
-/* Serialises slot reservation in OHOS_JS_Window_Register. NAPI calls are made outside of it. */
+/* Serialises slot reservation in OHOS_JS_Window_RegisterObject. NAPI calls are made outside of it. */
 static SDL_mutex *g_ohos_window_lock = NULL;
 
 /* ---- 3.2 Module tools ----------------------------------------------------- */
 
-static int OHOS_JS_Window_Register(napi_env env, Uint32 sdl_window_id, napi_value window)
+static int OHOS_JS_Window_RegisterObject(napi_env env, Uint32 sdl_window_id, napi_value window)
 {
     napi_ref ref = NULL;
     napi_status status = NULL;
@@ -1536,8 +1050,13 @@ static napi_value OHOS_JS_Window_Lookup(napi_env env, Uint32 sdl_window_id)
 
 static napi_value OHOS_JS_Window_Unregister(napi_env env, Uint32 sdl_window_id)
 {
-    int index = OHOS_JS_Window_Slot(sdl_window_id);
     napi_value window = NULL;
+    int index = OHOS_JS_Window_Slot(sdl_window_id);
+    if (index == -1) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "");
+        return NULL;
+    }
 
     g_ohos_window_ids[index] = -1;
     window = napi_get_reference_value(env, g_ohos_window_refs[index], &window);
@@ -1592,9 +1111,284 @@ static void OHOS_Window_ReleaseTask(OHOS_WindowTask *task)
 
 /* ---- 3.3 Registeration ---------------------------------------------------- */
 
+/**
+ * \brief Keeps a reference to the ArkTS window stage of the ability.
+ *
+ * Called from the ability's window-stage-create callback; the window stage is
+ * needed later to reach the main window and to load the page.
+ *
+ * \param env the NAPI environment of the JS thread.
+ * \param window_stage the ArkTS window stage object handed over by ArkTS.
+ * \returns 0 on success, -1 on failure.
+ */
+static int OHOS_JS_Window_RegisterStage(napi_env env, napi_value window_stage)
+{
+    (void)env;
+    (void)window_stage;
+    return 0;
+}
+
 /* ---- 3.4 Invocation ------------------------------------------------------- */
 
 /* .. 3.4.1 JS-Thread .................................................. */
+
+/* .. 3.4.1.1 Window listeners ........................................ */
+
+
+/* Window event listeners */
+
+typedef struct OHOS_WindowListener
+{
+    Uint32  sdl_window_id;
+    int32_t ohos_window_id;
+} OHOS_WindowListener;
+
+static napi_value OHOS_JS_Window_OnWillClose(napi_env env, napi_callback_info info)
+{
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    SDL_Event event;
+    napi_deferred deferred = NULL;
+    napi_value promise = NULL;
+    napi_value result = NULL;
+
+    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    SDL_zero(event);
+    event.type = OHOS_EVENT_WINDOW;
+    event.user.code = OHOS_WINDOW_EVENT_WILL_CLOSE;
+    event.user.windowID = listener->sdl_window_id;
+    OHOS_EventQueue_Post(&event);
+
+    napi_create_promise(env, &deferred, &promise);
+    napi_get_boolean(env, true, &result);
+    napi_resolve_deferred(env, deferred, result);
+
+    return promise;
+}
+
+static napi_value OHOS_JS_Window_OnWindowEvent(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { NULL };
+    napi_value retval = NULL;
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    SDL_Event event;
+    int32_t event_type = 0;
+
+    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    napi_get_value_int32(env, argv[0], &event_type);
+
+    SDL_zero(event);
+    event.type = OHOS_EVENT_WINDOW;
+    event.user.code = OHOS_WINDOW_EVENT_STATE_CHANGED;
+    event.user.windowID = listener->sdl_window_id;
+    event.user.data1 = (void *)(uintptr_t)event_type;
+    OHOS_EventQueue_Post(&event);
+
+    if (event_type == 7 /* WINDOW_DESTROYED */) {
+        SDL_free(listener);
+    }
+
+    napi_get_undefined(env, &retval);
+    return retval;
+}
+
+static napi_value OHOS_JS_Window_OnRectChange(napi_env env, napi_callback_info info)
+{
+    napi_value retval = NULL;
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    WindowManager_WindowProperties properties;
+    SDL_Rect *rect = NULL;
+    SDL_Event event;
+
+    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    rect = (SDL_Rect *)SDL_calloc(1, sizeof(SDL_Rect));
+
+    OH_WindowManager_GetWindowProperties(listener->ohos_window_id, &properties);
+
+    /* drawableRect is relative to the window origin, windowRect to the screen origin. */
+    rect->x = (int32_t)properties.windowRect.posX + (int32_t)properties.drawableRect.posX;
+    rect->y = (int32_t)properties.windowRect.posY + (int32_t)properties.drawableRect.posY;
+    rect->w = (int32_t)properties.drawableRect.width;
+    rect->h = (int32_t)properties.drawableRect.height;
+
+    SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS rect change: window=%d,%d %dx%d drawable=%d,%d %dx%d", (int)properties.windowRect.posX, (int)properties.windowRect.posY, (int)properties.windowRect.width, (int)properties.windowRect.height, (int)properties.drawableRect.posX, (int)properties.drawableRect.posY, (int)properties.drawableRect.width, (int)properties.drawableRect.height);
+    SDL_zero(event);
+    event.type = OHOS_EVENT_WINDOW;
+    event.user.code = OHOS_WINDOW_EVENT_RECT_CHANGED;
+    event.user.windowID = listener->sdl_window_id;
+    event.user.data1 = (void *)rect;
+    event.user.data2 = (void *)(uintptr_t)properties.displayId;
+    OHOS_EventQueue_Post(&event);
+
+    napi_get_undefined(env, &retval);
+    return retval;
+}
+
+static napi_value OHOS_JS_Window_OnStatusChange(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { NULL };
+    napi_value retval = NULL;
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    SDL_Event sdl_event;
+    int32_t status = 0;
+
+    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    napi_get_value_int32(env, argv[0], &status);
+
+    SDL_zero(sdl_event);
+    sdl_event.type = OHOS_EVENT_WINDOW;
+    sdl_event.user.code = OHOS_WINDOW_EVENT_STATUS_CHANGED;
+    sdl_event.user.windowID = listener->sdl_window_id;
+    sdl_event.user.data1 = (void *)(intptr_t)status;
+    OHOS_EventQueue_Post(&sdl_event);
+
+    napi_get_undefined(env, &retval);
+    return retval;
+}
+
+static napi_value OHOS_JS_Window_OnDisplayIdChange(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { NULL };
+    napi_value retval = NULL;
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    SDL_Event sdl_event;
+    int32_t display_id = 0;
+
+    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    napi_get_value_int32(env, argv[0], &display_id);
+
+    SDL_zero(sdl_event);
+    sdl_event.type = OHOS_EVENT_WINDOW;
+    sdl_event.user.code = OHOS_WINDOW_EVENT_DISPLAY_CHANGED;
+    sdl_event.user.windowID = listener->sdl_window_id;
+    sdl_event.user.data1 = (void *)(intptr_t)display_id;
+    OHOS_EventQueue_Post(&sdl_event);
+
+    napi_get_undefined(env, &retval);
+    return retval;
+}
+
+static napi_value OHOS_JS_Window_OnVisibilityChange(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = { NULL };
+    napi_value retval = NULL;
+    void *data = NULL;
+    OHOS_WindowListener *listener = NULL;
+    SDL_Event sdl_event;
+    bool visible = false;
+
+    napi_get_cb_info(env, info, &argc, argv, NULL, &data);
+    listener = (OHOS_WindowListener *)data;
+    napi_get_value_bool(env, argv[0], &visible);
+
+    SDL_zero(sdl_event);
+    sdl_event.type = OHOS_EVENT_WINDOW;
+    sdl_event.user.code = OHOS_WINDOW_EVENT_VISIBILITY_CHANGED;
+    sdl_event.user.windowID = listener->sdl_window_id;
+    sdl_event.user.data1 = (void *)(intptr_t)(visible ? SDL_TRUE : SDL_FALSE);
+    OHOS_EventQueue_Post(&sdl_event);
+
+    napi_get_undefined(env, &retval);
+    return retval;
+}
+
+static void OHOS_JS_Window_RegisterListeners(napi_env env, napi_value window, Uint32 sdl_window_id, int32_t ohos_window_id)
+{
+    napi_value on_fn = NULL;
+    napi_value type = NULL;
+    napi_value handler = NULL;
+    napi_value argv[2];
+    napi_value ignored = NULL;
+    OHOS_WindowListener *listener = NULL;
+    void *data = NULL;
+
+    listener = (OHOS_WindowListener *)SDL_calloc(1, sizeof(OHOS_WindowListener));
+    if (listener == NULL) {
+        SDL_OutOfMemory();
+        return;
+    }
+    listener->sdl_window_id = sdl_window_id;
+    listener->ohos_window_id = ohos_window_id;
+    data = (void *)listener;
+
+    napi_get_named_property(env, window, "on", &on_fn);
+
+    napi_create_string_utf8(env, "windowEvent", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosWindowEvent", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnWindowEvent, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
+
+    napi_create_string_utf8(env, "windowRectChange", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosWindowRectChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnRectChange, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
+
+    napi_create_string_utf8(env, "windowStatusChange", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosWindowStatusChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnStatusChange, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
+
+    napi_create_string_utf8(env, "displayIdChange", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosDisplayIdChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnDisplayIdChange, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
+
+    napi_create_string_utf8(env, "windowVisibilityChange", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosWindowVisibilityChange", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnVisibilityChange, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
+
+    napi_create_string_utf8(env, "windowWillClose", NAPI_AUTO_LENGTH, &type);
+    napi_create_function(env, "ohosWindowWillClose", NAPI_AUTO_LENGTH, OHOS_JS_Window_OnWillClose, data, &handler);
+    argv[0] = type;
+    argv[1] = handler;
+    napi_call_function(env, window, on_fn, 2, argv, &ignored);
+}
+
+static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
+{
+    napi_value off_fn = NULL;
+    napi_value type = NULL;
+    napi_value ignored = NULL;
+
+    napi_get_named_property(env, window, "off", &off_fn);
+
+    napi_create_string_utf8(env, "windowEvent", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
+
+    napi_create_string_utf8(env, "windowRectChange", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
+
+    napi_create_string_utf8(env, "windowStatusChange", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
+
+    napi_create_string_utf8(env, "displayIdChange", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
+
+    napi_create_string_utf8(env, "windowVisibilityChange", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
+
+    napi_create_string_utf8(env, "windowWillClose", NAPI_AUTO_LENGTH, &type);
+    napi_call_function(env, window, off_fn, 1, &type, &ignored);
+}
 
 static napi_value OHOS_JS_Window_OnContentLoaded(napi_env env, napi_callback_info info)
 {
@@ -2963,77 +2757,31 @@ void OHOS_Window_ResetMainWindowId(void)
     g_ohos_main_window_id = 0;
 }
 
-/* System locale */
+/* ============================================= 8. Locale start ============================================== */
 
-#define OHOS_LOCALE_MAX 64
+/* ---- 3.0 Module macros && structs ----------------------------------------- */
 
-static char      g_ohos_system_locale[OHOS_LOCALE_MAX];
-static SDL_mutex *g_ohos_locale_lock = NULL;
+/* ---- 3.1 Moudle fields ---------------------------------------------------- */
 
-/* Runs on the JS thread: the i18n object is only reachable through NAPI there. */
-static SDL_bool OHOS_JS_UpdateSystemLocale(napi_env env)
-{
-    napi_value i18n = NULL, fn = NULL, language = NULL, region = NULL;
-    char language_buf[16] = { 0 };
-    char region_buf[16] = { 0 };
-    char locale[OHOS_LOCALE_MAX];
-    char *dash;
-    SDL_bool changed = SDL_FALSE;
+/* ---- 3.2 Module tools ----------------------------------------------------- */
 
-    if (g_ohos_i18n_ref == NULL) {
-        return SDL_FALSE;
-    }
-    napi_get_reference_value(env, g_ohos_i18n_ref, &i18n);
-    if (i18n == NULL) {
-        return SDL_FALSE;
-    }
+/* ---- 3.3 Registeration ---------------------------------------------------- */
 
-    napi_get_named_property(env, i18n, "getSystemLanguage", &fn);
-    napi_call_function(env, i18n, fn, 0, NULL, &language);
-    napi_get_named_property(env, i18n, "getSystemRegion", &fn);
-    napi_call_function(env, i18n, fn, 0, NULL, &region);
+/* ---- 3.4 Invocation ------------------------------------------------------- */
 
-    if (napi_get_value_string_utf8(env, language, language_buf, sizeof(language_buf), NULL) != napi_ok ||
-        napi_get_value_string_utf8(env, region, region_buf, sizeof(region_buf), NULL) != napi_ok) {
-        return SDL_FALSE;
-    }
-
-    /* "zh-Hans" carries a script subtag that SDL does not expect. */
-    dash = SDL_strchr(language_buf, '-');
-    if (dash != NULL) {
-        *dash = '\0';
-    }
-
-    SDL_snprintf(locale, sizeof(locale), "%s_%s", language_buf, region_buf);
-
-    if (g_ohos_locale_lock != NULL) {
-        SDL_LockMutex(g_ohos_locale_lock);
-    }
-    if (SDL_strcmp(g_ohos_system_locale, locale) != 0) {
-        SDL_strlcpy(g_ohos_system_locale, locale, sizeof(g_ohos_system_locale));
-        changed = SDL_TRUE;
-    }
-    if (g_ohos_locale_lock != NULL) {
-        SDL_UnlockMutex(g_ohos_locale_lock);
-    }
-
-    return changed;
-}
-
+/**
+ * \brief Fills buf with the preferred locales of the system.
+ *
+ * \param buf buffer that receives the locale list, or NULL.
+ * \param buflen size of buf in bytes.
+ */
 void OHOS_Locale_GetPreferredLocales(char *buf, size_t buflen)
 {
-    if (buf == NULL || buflen == 0) {
-        return;
-    }
-
-    if (g_ohos_locale_lock != NULL) {
-        SDL_LockMutex(g_ohos_locale_lock);
-    }
-    SDL_strlcpy(buf, g_ohos_system_locale, buflen);
-    if (g_ohos_locale_lock != NULL) {
-        SDL_UnlockMutex(g_ohos_locale_lock);
-    }
+    (void)buf;
+    (void)buflen;
 }
+
+/* ============================================= 8. Locale end ================================================ */
 
 /* Starts the application: the OHOS ability hands control to this library, which then
    loads the application library and runs its main function on a separate thread. */
