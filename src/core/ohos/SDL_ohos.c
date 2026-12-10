@@ -403,8 +403,6 @@ typedef struct OHOS_TaskQueue
 static OHOS_TaskQueue *g_ohos_task_queues = NULL;
 
 static napi_ref g_ohos_ability_ref = NULL;
-static napi_ref g_ohos_window_stage_ref = NULL;
-static napi_ref g_ohos_window_stage_ref = NULL;
 static Uint32 g_ohos_main_window_id = 0;
 
 /* .. 3.1.2 forward declarations ...................................................... */
@@ -915,6 +913,20 @@ static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const c
 
 /* ---- 3.4 Invocation ------------------------------------------------------- */
 
+void OHOS_App_Terminate(void)
+{
+    if (g_ohos_app_terminate_tsf == NULL) {
+        return;
+    }
+
+    napi_call_threadsafe_function(g_ohos_app_terminate_tsf, NULL, napi_tsfn_nonblocking);
+}
+
+void OHOS_Window_ResetMainWindowId(void)
+{
+    g_ohos_main_window_id = 0;
+}
+
 /* ============================================= 4. Application end ============================================ */
 
 /* ============================================= 5. Storage start ============================================== */
@@ -927,9 +939,201 @@ static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const c
 
 /* ---- 3.2 Module tools ----------------------------------------------------- */
 
+static int OHOS_Storage_Tool_CheckPath(const char *path)
+{
+    struct stat st;
+    const char *reason = NULL;
+
+    if (path == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "OHOS_Storage_Tool_CheckPath: invalid parameter");
+        return -1;
+    }
+    if (stat(path, &st)) {
+        reason = "cannot stat";
+        goto err;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        reason = "not a directory";
+        goto err;
+    }
+    if (access(path, R_OK | W_OK)) {
+        reason = "no read/write permission";
+        goto err;
+    }
+    return 0;
+    err:
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "OHOS_Storage_Tool_CheckPath: %s '%s'",
+                reason, (path != NULL) ? path : "(null)");
+    return -1;
+}
+
 /* ---- 3.3 Registeration ---------------------------------------------------- */
 
 /* ---- 3.4 Invocation ------------------------------------------------------- */
+
+int OHOS_ResourceManager_FileOpen(SDL_RWops *ctx, const char *file, const char *mode)
+{
+    RawFile64 *rawfile = NULL;
+
+    if (SDL_strncmp(file, "assets://", 9) == 0) {
+        file += 9;
+    }
+
+    SDL_assert(g_ohos_resource_manager != NULL);
+    SDL_assert(ctx != NULL);
+
+    if (mode && (SDL_strcmp(mode, "r") != 0) && (SDL_strcmp(mode, "rb") != 0)) {
+        return SDL_SetError("RawFile access is read-only");
+    }
+
+    rawfile = OH_ResourceManager_OpenRawFile64(g_ohos_resource_manager, file);
+    if (rawfile == NULL) {
+        return SDL_SetError("Failed to open rawfile");
+    }
+
+    ctx->hidden.ohosio.rawfile = (void *)rawfile;
+    return 0;
+}
+
+Sint64 OHOS_ResourceManager_FileSize(SDL_RWops *ctx)
+{
+    return (Sint64)OH_ResourceManager_GetRawFileSize64((RawFile64 *)ctx->hidden.ohosio.rawfile);
+}
+
+Sint64 OHOS_ResourceManager_FileSeek(SDL_RWops *ctx, Sint64 offset, int whence)
+{
+    if (OH_ResourceManager_SeekRawFile64((RawFile64 *)ctx->hidden.ohosio.rawfile, (int64_t)offset, whence) < 0) {
+        return SDL_SetError("RawFile seek failed");
+    }
+    return (Sint64)OH_ResourceManager_GetRawFileOffset64((RawFile64 *)ctx->hidden.ohosio.rawfile);
+}
+
+size_t OHOS_ResourceManager_FileRead(SDL_RWops *ctx, void *ptr, size_t size, size_t maxnum)
+{
+    RawFile64 *rawfile = (RawFile64 *)ctx->hidden.ohosio.rawfile;
+    size_t total_bytes;
+    size_t bytes;
+
+    total_bytes = size * maxnum;
+    if (size ==0 || maxnum == 0 || (total_bytes / maxnum) != size) {
+        return 0;
+    }
+    bytes = (size_t)OH_ResourceManager_ReadRawFile64(rawfile, ptr, (int64_t)total_bytes);
+
+    if (bytes < total_bytes) {
+        if (OH_ResourceManager_GetRawFileRemainingLength64(rawfile) != 0) {
+            SDL_SetError("RawFile read failed");
+            return 0;
+        }
+    }
+    return bytes / size;
+}
+
+size_t OHOS_ResourceManager_FileWrite(SDL_RWops *ctx, const void *ptr, size_t size, size_t num)
+{
+    (void)ctx;
+    (void)ptr;
+    (void)size;
+    (void)num;
+
+    /* The resources inside the HAP are read only. */
+    return SDL_SetError("Cant't write to a rawfile");
+}
+
+int OHOS_ResourceManager_FileClose(SDL_RWops *ctx)
+{
+    OH_ResourceManager_CloseRawFile64((RawFile64 *)ctx->hidden.ohosio.rawfile);
+    return 0;
+}
+
+static int OHOS_Storage_RequestExternalDir(char *path, size_t len)
+{
+    if (g_ohos_factory_request_tsf == NULL) {
+        return -1;
+    }
+    OHOS_JSTask task;
+}
+
+const char *SDL_OHOSGetInternalStoragePath(void)
+{
+    static char *s_ohos_internal_storage_path = NULL;
+
+    if (s_ohos_internal_storage_path == NULL) {
+        char *path = NULL;
+        size_t slen = 128;
+        int32_t writelen = 0;
+
+        while (true) {
+            void *ptr = SDL_realloc(path, slen + 1);
+            AbilityRuntime_ErrorCode error_code;
+            if (ptr == NULL) {
+                SDL_free(path);
+                SDL_OutOfMemory();
+                return NULL;
+            }
+            path = (char *)ptr;
+            error_code = OH_AbilityRuntime_ApplicationContextGetFilesDir(path, slen, &writelen);
+            if (error_code == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+                break;
+            } else if (error_code != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
+                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int)error_code);
+                SDL_free(path);
+                return NULL;
+            }
+            slen *= 2;
+        }
+
+        s_ohos_internal_storage_path = (char *)SDL_realloc(path, SDL_strlen(path) + 1);
+        if (s_ohos_internal_storage_path == NULL) {
+            s_ohos_internal_storage_path = path;
+        }
+    }
+    return s_ohos_internal_storage_path;
+}
+
+const char *SDL_OHOSGetExternalStoragePath(void)
+{
+    static char *s_ohos_external_storage_path = NULL;
+
+    if (s_ohos_external_storage_path == NULL) {
+        char bundle[512];
+        char *download_path = NULL;
+        FileManagement_ErrCode file_err;
+        AbilityRuntime_ErrorCode bundle_err;
+        int32_t writelen;
+
+        bundle_err = OH_AbilityRuntime_ApplicationContextGetBundleName(bundle, sizeof(bundle), &writelen);
+        if (bundle_err != ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
+            SDL_SetError("SDL_OHOSGetExternalStoragePath: OH_AbilityRuntime_ApplicationContextGetBundleName failed: %d",
+                         (int)bundle_err);
+            return NULL;
+        }
+        file_err = OH_Environment_GetUserDownloadDir(&download_path);
+        if (file_err == ERR_DEVICE_NOT_SUPPORTED) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "SDL_OHOSGetExternalStoragePath: OH_Environment_GetUserDownloadDir is not supported on this device, falling back to the URI conversion");
+            OH_FileUri_GetPathFromUri(OHOS_DOWNLOAD_DIR_URI, sizeof(OHOS_DOWNLOAD_DIR_URI) - 1, &download_path);
+        }
+        SDL_asprintf(&s_ohos_external_storage_path, "%s/%s", download_path, bundle);
+        SDL_free(download_path);
+        download_path = NULL;
+        if (OHOS_Storage_Tool_CheckPath(s_ohos_external_storage_path)) {
+            char request[512];
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "SDL_OHOSGetExternalStoragePath: '%s' is not usable, asking the picker for it",
+                        (s_ohos_external_storage_path != NULL) ? s_ohos_external_storage_path : "(NULL)");
+            SDL_free(s_ohos_external_storage_path);
+            s_ohos_external_storage_path = NULL;
+            if (!OHOS_Storage_RequestExternalDir(request, sizeof(request))) {
+                s_ohos_external_storage_path = SDL_strdup(request);
+            }
+        }
+    }
+
+    return s_ohos_external_storage_path;
+}
 
 /* ============================================= 5. Storage end ================================================ */
 
@@ -967,6 +1171,7 @@ typedef enum
 static char g_ohos_window_page_name[256] = "pages/MainWindowPage";
 static Uint32 g_ohos_window_ids[OHOS_WINDOW_MAX];
 static napi_ref g_ohos_window_refs[OHOS_WINDOW_MAX];
+static napi_ref g_ohos_window_stage_ref = NULL;
 
 /* Serialises slot reservation in OHOS_JS_Window_RegisterObject. NAPI calls are made outside of it. */
 static SDL_mutex *g_ohos_window_lock = NULL;
@@ -2600,163 +2805,6 @@ static void OHOS_Node_OnNodeEvent(ArkUI_NodeEvent *event)
 /* ============================================= 7. Input end ================================================== */
 
 
-/* Task submission:
- * hands a task to the JS thread through the thread-safe function.
- */
-
-/* ---- Task tools: end ---- */
-
-static int OHOS_Storage_RequestExternalDir(char *path, size_t len)
-{
-    if (g_ohos_factory_request_tsf == NULL) {
-        return -1;
-    }
-    OHOS_JSTask task;
-}
-
-/* ==== Cross-thread factory calls: end ==== */
-
-/* ==== SDL thread interfaces ==== */
-
-/* ---- Storage ---- */
-
-/* Storage tools:
- * POSIX helpers used only by the code below.
- */
-
-static int OHOS_Storage_Tool_CheckPath(const char *path)
-{
-    struct stat st;
-    const char *reason = NULL;
-
-    if (path == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "OHOS_Storage_Tool_CheckPath: invalid parameter");
-        return -1;
-    }
-    if (stat(path, &st)) {
-        reason = "cannot stat";
-        goto err;
-    }
-    if (!S_ISDIR(st.st_mode)) {
-        reason = "not a directory";
-        goto err;
-    }
-    if (access(path, R_OK | W_OK)) {
-        reason = "no read/write permission";
-        goto err;
-    }
-    return 0;
-    err:
-    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "OHOS_Storage_Tool_CheckPath: %s '%s'",
-                reason, (path != NULL) ? path : "(null)");
-    return -1;
-}
-
-/* Storage interfaces:
- *
- */
-
-const char *SDL_OHOSGetInternalStoragePath(void)
-{
-    static char *s_ohos_internal_storage_path = NULL;
-
-    if (s_ohos_internal_storage_path == NULL) {
-        char *path = NULL;
-        size_t slen = 128;
-        int32_t writelen = 0;
-
-        while (true) {
-            void *ptr = SDL_realloc(path, slen + 1);
-            AbilityRuntime_ErrorCode error_code;
-            if (ptr == NULL) {
-                SDL_free(path);
-                SDL_OutOfMemory();
-                return NULL;
-            }
-            path = (char *)ptr;
-            error_code = OH_AbilityRuntime_ApplicationContextGetFilesDir(path, slen, &writelen);
-            if (error_code == ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
-                break;
-            } else if (error_code != ABILITY_RUNTIME_ERROR_CODE_PARAM_INVALID) {
-                SDL_SetError("OH_AbilityRuntime_ApplicationContextGetFilesDir failed: %d", (int)error_code);
-                SDL_free(path);
-                return NULL;
-            }
-            slen *= 2;
-        }
-
-        s_ohos_internal_storage_path = (char *)SDL_realloc(path, SDL_strlen(path) + 1);
-        if (s_ohos_internal_storage_path == NULL) {
-            s_ohos_internal_storage_path = path;
-        }
-    }
-    return s_ohos_internal_storage_path;
-}
-
-const char *SDL_OHOSGetExternalStoragePath(void)
-{
-    static char *s_ohos_external_storage_path = NULL;
-
-    if (s_ohos_external_storage_path == NULL) {
-        char bundle[512];
-        char *download_path = NULL;
-        FileManagement_ErrCode file_err;
-        AbilityRuntime_ErrorCode bundle_err;
-        int32_t writelen;
-
-        bundle_err = OH_AbilityRuntime_ApplicationContextGetBundleName(bundle, sizeof(bundle), &writelen);
-        if (bundle_err != ABILITY_RUNTIME_ERROR_CODE_NO_ERROR) {
-            SDL_SetError("SDL_OHOSGetExternalStoragePath: OH_AbilityRuntime_ApplicationContextGetBundleName failed: %d",
-                         (int)bundle_err);
-            return NULL;
-        }
-        file_err = OH_Environment_GetUserDownloadDir(&download_path);
-        if (file_err == ERR_DEVICE_NOT_SUPPORTED) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "SDL_OHOSGetExternalStoragePath: OH_Environment_GetUserDownloadDir is not supported on this device, falling back to the URI conversion");
-            OH_FileUri_GetPathFromUri(OHOS_DOWNLOAD_DIR_URI, sizeof(OHOS_DOWNLOAD_DIR_URI) - 1, &download_path);
-        }
-        SDL_asprintf(&s_ohos_external_storage_path, "%s/%s", download_path, bundle);
-        SDL_free(download_path);
-        download_path = NULL;
-        if (OHOS_Storage_Tool_CheckPath(s_ohos_external_storage_path)) {
-            char request[512];
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "SDL_OHOSGetExternalStoragePath: '%s' is not usable, asking the picker for it",
-                        (s_ohos_external_storage_path != NULL) ? s_ohos_external_storage_path : "(NULL)");
-            SDL_free(s_ohos_external_storage_path);
-            s_ohos_external_storage_path = NULL;
-            if (!OHOS_Storage_RequestExternalDir(request, sizeof(request))) {
-                s_ohos_external_storage_path = SDL_strdup(request);
-            }
-        }
-    }
-
-    return s_ohos_external_storage_path;
-}
-
-/* ---- Storage: end ---- */
-
-/* ==== SDL thread interfaces: end ==== */
-
-/* SDL thread-related processing interfaces */
-
-void OHOS_App_Terminate(void)
-{
-    if (g_ohos_app_terminate_tsf == NULL) {
-        return;
-    }
-
-    napi_call_threadsafe_function(g_ohos_app_terminate_tsf, NULL, napi_tsfn_nonblocking);
-}
-
-void OHOS_Window_ResetMainWindowId(void)
-{
-    g_ohos_main_window_id = 0;
-}
-
 /* ============================================= 8. Locale start ============================================== */
 
 /* ---- 3.0 Module macros && structs ----------------------------------------- */
@@ -2867,81 +2915,15 @@ static void OHOS_JS_App_TerminateInit(napi_env env, napi_value ability)
 
 /* SDL_RWops backed by the resources packed inside the HAP. */
 
-int OHOS_ResourceManager_FileOpen(SDL_RWops *ctx, const char *file, const char *mode)
-{
-    RawFile64 *rawfile = NULL;
+/* ============================================= 9. Handles start ============================================= */
 
-    if (SDL_strncmp(file, "assets://", 9) == 0) {
-        file += 9;
-    }
+/* ---- 9.0 Module macros && structs ----------------------------------------- */
 
-    SDL_assert(g_ohos_resource_manager != NULL);
-    SDL_assert(ctx != NULL);
+/* ---- 9.1 Moudle fields ---------------------------------------------------- */
 
-    if (mode && (SDL_strcmp(mode, "r") != 0) && (SDL_strcmp(mode, "rb") != 0)) {
-        return SDL_SetError("RawFile access is read-only");
-    }
+/* ---- 9.2 Module tools ----------------------------------------------------- */
 
-    rawfile = OH_ResourceManager_OpenRawFile64(g_ohos_resource_manager, file);
-    if (rawfile == NULL) {
-        return SDL_SetError("Failed to open rawfile");
-    }
-
-    ctx->hidden.ohosio.rawfile = (void *)rawfile;
-    return 0;
-}
-
-Sint64 OHOS_ResourceManager_FileSize(SDL_RWops *ctx)
-{
-    return (Sint64)OH_ResourceManager_GetRawFileSize64((RawFile64 *)ctx->hidden.ohosio.rawfile);
-}
-
-Sint64 OHOS_ResourceManager_FileSeek(SDL_RWops *ctx, Sint64 offset, int whence)
-{
-    if (OH_ResourceManager_SeekRawFile64((RawFile64 *)ctx->hidden.ohosio.rawfile, (int64_t)offset, whence) < 0) {
-        return SDL_SetError("RawFile seek failed");
-    }
-    return (Sint64)OH_ResourceManager_GetRawFileOffset64((RawFile64 *)ctx->hidden.ohosio.rawfile);
-}
-
-size_t OHOS_ResourceManager_FileRead(SDL_RWops *ctx, void *ptr, size_t size, size_t maxnum)
-{
-    RawFile64 *rawfile = (RawFile64 *)ctx->hidden.ohosio.rawfile;
-    size_t total_bytes;
-    size_t bytes;
-
-    total_bytes = size * maxnum;
-    if (size ==0 || maxnum == 0 || (total_bytes / maxnum) != size) {
-        return 0;
-    }
-    bytes = (size_t)OH_ResourceManager_ReadRawFile64(rawfile, ptr, (int64_t)total_bytes);
-
-    if (bytes < total_bytes) {
-        if (OH_ResourceManager_GetRawFileRemainingLength64(rawfile) != 0) {
-            SDL_SetError("RawFile read failed");
-            return 0;
-        }
-    }
-    return bytes / size;
-}
-
-size_t OHOS_ResourceManager_FileWrite(SDL_RWops *ctx, const void *ptr, size_t size, size_t num)
-{
-    (void)ctx;
-    (void)ptr;
-    (void)size;
-    (void)num;
-
-    /* The resources inside the HAP are read only. */
-    return SDL_SetError("Cant't write to a rawfile");
-}
-
-int OHOS_ResourceManager_FileClose(SDL_RWops *ctx)
-{
-    OH_ResourceManager_CloseRawFile64((RawFile64 *)ctx->hidden.ohosio.rawfile);
-    return 0;
-}
-
+/* ---- 9.3 Registeration ---------------------------------------------------- */
 /* Register related interfaces and bind UIAbility lifecycle callback functions. */
 
 static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_info info)
@@ -3231,6 +3213,7 @@ static napi_value OHOS_Napi_HandleNodeContent(napi_env env, napi_callback_info i
     napi_get_undefined(env, &retval);
     return retval;
 }
+/* ============================================= 9. Handles end =============================================== */
 
 static napi_value OHOS_Napi_InitModule(napi_env env, napi_value exports)
 {
