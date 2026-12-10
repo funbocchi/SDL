@@ -58,10 +58,6 @@
 /* JS thread-related processing interfaces */
 static Uint32                   g_ohos_main_window_id =            0;
 
-static NativeResourceManager   *g_ohos_resource_manager =          NULL;
-
-static napi_threadsafe_function g_ohos_window_request_tsf =        NULL;
-static napi_threadsafe_function g_ohos_app_terminate_tsf =         NULL;
 static napi_threadsafe_function g_ohos_factory_request_tsf =       NULL;
 static char                     g_ohos_app_library[56] =           "";
 
@@ -402,7 +398,6 @@ typedef struct OHOS_TaskQueue
 
 static OHOS_TaskQueue *g_ohos_task_queues = NULL;
 
-static napi_ref g_ohos_ability_ref = NULL;
 static Uint32 g_ohos_main_window_id = 0;
 
 /* .. 3.1.2 forward declarations ...................................................... */
@@ -907,9 +902,64 @@ static napi_value OHOS_JS_Factory_Call(napi_env env, const char *bucket, const c
 
 /* ---- 3.1 Moudle fields ---------------------------------------------------- */
 
+static napi_threadsafe_function g_ohos_app_terminate_tsf = NULL;
+
+static napi_ref g_ohos_ability_ref = NULL;
+
 /* ---- 3.2 Module tools ----------------------------------------------------- */
 
+static void OHOS_JS_App_RunTerminate(napi_env env, napi_value js_cb, void *context, void *data)
+{
+    napi_value ability = NULL;
+    napi_value context = NULL;
+    napi_value fn = NULL;
+
+    SDL_assert(g_ohos_app_terminate_tsf != NULL);
+    SDL_assert(g_ohos_ability_ref != NULL);
+
+    napi_get_reference_value(env, g_ohos_ability_ref, &ability);
+    napi_get_named_property(env, ability, "context", &context);
+    napi_get_named_property(env, context, "terminateSelf", fn);
+    napi_call_function(env, context, fn, 0, NULL, NULL);
+}
+
 /* ---- 3.3 Registeration ---------------------------------------------------- */
+
+static int OHOS_JS_App_Init(napi_env env, napi_value ability)
+{
+    napi_value resource_name = NULL;
+
+    if (ability == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "OHOS_JS_App_Init: invalid params");
+        return -1;
+    }
+    napi_create_reference(env, ability, 1, &g_ohos_ability_ref);
+    if (g_ohos_ability_ref == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "OHOS_JS_App_Init: cannot reference the ability");
+        return -1;
+    }
+    napi_create_string_utf8(env, "ohosAppTerminateTSF", NAPI_AUTO_LENGTH, &resource_name);
+    napi_create_threadsafe_function(env, NULL, NULL, resource_name, 0, 1, NULL, NULL, NULL,
+                                    OHOS_JS_App_RunTerminate, &g_ohos_app_terminate_tsf);
+    if (g_ohos_app_terminate_tsf == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "");
+        return -1;
+    }
+
+    return 0;
+}
+
+static void OHOS_JS_App_Quit(napi_env env)
+{
+    if (g_ohos_ability_ref != NULL) {
+        napi_delete_reference(env, g_ohos_ability_ref);
+        g_ohos_ability_ref = NULL;
+    }
+    if (g_ohos_app_terminate_tsf != NULL) {
+        napi_release_threadsafe_function(g_ohos_app_terminate_tsf, napi_tsfn_release);
+        g_ohos_app_terminate_tsf = NULL;
+    }
+}
 
 /* ---- 3.4 Invocation ------------------------------------------------------- */
 
@@ -936,6 +986,8 @@ void OHOS_Window_ResetMainWindowId(void)
 #define OHOS_DOWNLOAD_DIR_URI        "file://docs/storage/Users/currentUser/Download"
 
 /* ---- 3.1 Moudle fields ---------------------------------------------------- */
+
+static napi_ref g_ohos_resource_manager_ref = NULL;
 
 /* ---- 3.2 Module tools ----------------------------------------------------- */
 
@@ -970,6 +1022,24 @@ static int OHOS_Storage_Tool_CheckPath(const char *path)
 }
 
 /* ---- 3.3 Registeration ---------------------------------------------------- */
+
+static int OHOS_JS_Storage_Init(napi_env env, napi_value resourceMG)
+{
+    int retval = -1;
+
+    if (resourceMG == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "OHOS_JS_Storage_Init: invalid params");
+        return retval;
+    }
+    napi_create_reference(env, resourceMG, 1, &g_ohos_resource_manager_ref);
+    if (g_ohos_resource_manager_ref == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "OHOS_JS_Storage_Init: cannot reference the resourceManager");
+        return retval;
+    }
+
+    retval = 0;
+    return retval;
+}
 
 /* ---- 3.4 Invocation ------------------------------------------------------- */
 
@@ -2882,38 +2952,6 @@ static void OHOS_Main_StartApp(void)
     pthread_detach(thread);
 }
 
-/* Creates the TSFN that terminates the UIAbility from the SDL thread. */
-static void OHOS_JS_App_TerminateInit(napi_env env, napi_value ability)
-{
-    napi_value context = NULL;
-    napi_value terminate_fn = NULL;
-    napi_value bind_fn = NULL;
-    napi_value bound_fn = NULL;
-    napi_value resource_name = NULL;
-
-    if (ability == NULL) {
-        return;
-    }
-    if (napi_get_named_property(env, ability, "context", &context) != napi_ok || context == NULL) {
-        return;
-    }
-    if (napi_get_named_property(env, context, "terminateSelf", &terminate_fn) != napi_ok || terminate_fn == NULL) {
-        return;
-    }
-    if (napi_get_named_property(env, terminate_fn, "bind", &bind_fn) != napi_ok || bind_fn == NULL) {
-        return;
-    }
-
-    /* terminateSelf.bind(context) keeps the receiver inside the function itself. */
-    napi_call_function(env, terminate_fn, bind_fn, 1, &context, &bound_fn);
-
-    napi_create_string_utf8(env, "ohosAppTerminateTSF", NAPI_AUTO_LENGTH, &resource_name);
-    napi_create_threadsafe_function(env, bound_fn, NULL, resource_name,
-                                    0, 1, NULL, NULL, NULL, NULL,
-                                    &g_ohos_app_terminate_tsf);
-}
-
-/* SDL_RWops backed by the resources packed inside the HAP. */
 
 /* ============================================= 9. Handles start ============================================= */
 
@@ -2931,17 +2969,21 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
     size_t argc = OHOS_ARGS_ONCREATE_MAX;
     napi_value argv[OHOS_ARGS_ONCREATE_MAX] = { NULL };
     napi_value retval = NULL;
+    int result = 1;
 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
     if (argc < OHOS_ARGS_ONCREATE_REQUIRED || argc > OHOS_ARGS_ONCREATE_MAX) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "handleAbilityOnCreate: expected %d to %d arguments, got %zu",
                      OHOS_ARGS_ONCREATE_REQUIRED, OHOS_ARGS_ONCREATE_MAX, argc);
-        napi_get_undefined(env, &retval);
+        napi_create_int32(env, result, &retval);
         return retval;
     }
 
-    OHOS_JS_App_TerminateInit(env, argv[OHOS_ARG_ONCREATE_ABILITY]);
+    if (OHOS_JS_App_Init(env, argv[OHOS_ARG_ONCREATE_ABILITY]) ||
+        OHOS_JS_Storage_Init(env, argv[OHOS_ARG_ONCREATE_RESMGR])) {
+
+    }
 
     if (argv[OHOS_ARG_ONCREATE_RESMGR] != NULL) {
         g_ohos_resource_manager = OH_ResourceManager_InitNativeResourceManager(env, argv[OHOS_ARG_ONCREATE_RESMGR]);
