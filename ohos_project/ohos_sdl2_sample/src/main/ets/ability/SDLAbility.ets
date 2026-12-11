@@ -8,42 +8,42 @@ export default class SDLAbility extends UIAbility {
     native.handleAbilityOnCreate(this, want, launchParam, this.context.resourceManager, getArkTSFactories());
   }
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    native.handleAbilityOnWindowStageCreate(this, windowStage);
+    native.handleAbilityOnWindowStageCreate(windowStage);
   }
   onWindowStageWillDestroy(windowStage: window.WindowStage): void {
-    native.handleAbilityOnWindowStageWillDestroy(this, windowStage);
+    native.handleAbilityOnWindowStageWillDestroy(windowStage);
   }
   onWindowStageDestroy(): void {
-    native.handleAbilityOnWindowStageDestroy(this);
+    native.handleAbilityOnWindowStageDestroy();
   }
   onWindowStageRestore(windowStage: window.WindowStage): void {
-    native.handleAbilityOnWindowStageRestore(this, windowStage);
+    native.handleAbilityOnWindowStageRestore(windowStage);
   }
   onDestroy(): void | Promise<void> {
-    native.handleAbilityOnDestroy(this);
+    native.handleAbilityOnDestroy();
   }
   onWillForeground(): void {
-    native.handleAbilityOnWillForeground(this);
+    native.handleAbilityOnWillForeground();
   }
   onForeground(): void {
-    native.handleAbilityOnForeground(this);
+    native.handleAbilityOnForeground();
   }
   onDidForeground(): void {
-    native.handleAbilityOnDidForeground(this);
+    native.handleAbilityOnDidForeground();
   }
   onWillBackground(): void {
-    native.handleAbilityOnWillBackground(this);
+    native.handleAbilityOnWillBackground();
   }
   onBackground(): void {
-    native.handleAbilityOnBackground(this);
+    native.handleAbilityOnBackground();
   }
   onDidBackground(): void {
-    native.handleAbilityOnDidBackground(this);
+    native.handleAbilityOnDidBackground();
   }
   onConfigurationUpdate(newConfig: Configuration): void {
-    native.handleAbilityOnConfigurationUpdate(this, newConfig);
+    native.handleAbilityOnConfigurationUpdate(newConfig);
   }
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
-    native.handleAbilityOnMemoryLevel(this, level);
+    native.handleAbilityOnMemoryLevel(level);
   }
 }
