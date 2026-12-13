@@ -104,7 +104,7 @@ extern void  OHOS_Window_Hide            (Uint32 sdl_window_id);
 extern void  OHOS_Window_SetSize         (Uint32 sdl_window_id, int width, int height);
 extern void  OHOS_Window_SetPos          (Uint32 sdl_window_id, int pos_x, int pos_y);
 extern void  OHOS_Window_SetTitle        (Uint32 sdl_window_id, const char *title);
-extern void  OHOS_Window_SetBordered     (Uint32 sdl_window_id, SDL_bool bordered, int width, int height, int pos_x, int pos_y);
+extern void  OHOS_Window_SetBordered     (Uint32 sdl_window_id, SDL_bool bordered, int width, int height);
 extern void  OHOS_Window_SetMinimumSize  (Uint32 sdl_window_id, int width, int height);
 extern void  OHOS_Window_SetMaximumSize  (Uint32 sdl_window_id, int width, int height);
 extern int   OHOS_Window_SetOpacity      (Uint32 sdl_window_id, float opacity);
