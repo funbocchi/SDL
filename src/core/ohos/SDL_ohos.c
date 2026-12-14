@@ -547,6 +547,62 @@ static napi_value Tool_Napi_CreateObj(napi_env env)
     return retval;
 }
 
+static napi_value Tool_Napi_Get(napi_env env, napi_value obj, const char *name)
+{
+    napi_value retval = NULL;
+    napi_status status;
+
+    status = napi_get_named_property(env, obj, name, &retval);
+    Napi_Tool_CheckStatus(status, "napi_get_named_property");
+
+    return retval;
+}
+
+static napi_value Tool_Napi_Call(napi_env env, napi_value recv, napi_value fn, size_t argc, const napi_value *argv)
+{
+    napi_value retval = NULL;
+    napi_status status;
+
+    status = napi_call_function(env, recv, fn, argc, argv, &retval);
+    Napi_Tool_CheckStatus(status, "napi_call_function");
+
+    return retval;
+}
+
+static napi_value Tool_Napi_CallMethods(napi_env env, napi_value recv, const char *name, size_t argc, const napi_value *argv)
+{
+    napi_value fn = NULL;
+
+    fn = Tool_Napi_Get(env, recv, name);
+    if (fn == NULL) {
+        return NULL;
+    }
+
+    return Tool_Napi_Call(env, recv, fn, argc, argv);
+}
+
+static double Tool_Napi_GetDouble(napi_env env, napi_value value)
+{
+    double retval = 0.0;
+    napi_status status;
+
+    status = napi_get_value_double(env, value, &retval);
+    Napi_Tool_CheckStatus(status, "napi_get_value_double");
+
+    return retval;
+}
+
+static bool Tool_Napi_GetBoolean(napi_env env, napi_value value)
+{
+    bool retval = false;
+    napi_status status;
+
+    status = napi_get_value_bool(env, value, &retval);
+    Napi_Tool_CheckStatus(status, "napi_get_value_bool");
+
+    return retval;
+}
+
 static int Tool_Napi_SetUint32(napi_env env, napi_value obj, const char *name, uint32_t value)
 {
     napi_value holder = NULL;
@@ -1508,6 +1564,19 @@ static OHOS_WindowTask *Window_Tool_DequeueTask(OHOS_TaskQueue *queue)
     return task;
 }
 
+static double Window_Tool_DecorOffset(napi_env env, napi_value window)
+{
+    napi_value fn = NULL;
+    napi_value result = NULL;
+    double decor_offset = 0.0;
+
+    napi_get_named_property(env, window, "getWindowDecorHeight", &fn);
+    napi_call_function(env, window, fn, 0, NULL, &result);
+    decor_offset = Tool_Napi_GetDouble(env, result);
+
+    return decor_offset;
+}
+
 static void OHOS_Window_ReleaseTask(OHOS_WindowTask *task)
 {
 }
@@ -2345,32 +2414,7 @@ static napi_value Window_RunSetSize(napi_env env, OHOS_WindowTask *task)
                      (unsigned int)task->key.id);
         goto endfunc;
     }
-    {
-        napi_value get_decor_visible_fn = NULL;
-        napi_value visible_result = NULL;
-        bool decor_visible = false;
-
-        napi_get_named_property(env, window, "getWindowDecorVisible", &get_decor_visible_fn);
-        napi_call_function(env, window, get_decor_visible_fn, 0, NULL, &visible_result);
-        napi_get_value_bool(env, visible_result, &decor_visible);
-
-        if (decor_visible) {
-            napi_value get_decor_height_fn = NULL;
-            napi_value decor_height = NULL;
-            napi_value get_uicontext_fn = NULL;
-            napi_value uicontext = NULL;
-            napi_value vp2px_fn = NULL;
-            napi_value offset_px = NULL;
-
-            napi_get_named_property(env, window, "getWindowDecorHeight", &get_decor_height_fn);
-            napi_call_function(env, window, get_decor_height_fn, 0, NULL, &decor_height);
-            napi_get_named_property(env, window, "getUIContext", &get_uicontext_fn);
-            napi_call_function(env, window, get_uicontext_fn, 0, NULL, &uicontext);
-            napi_get_named_property(env, uicontext, "vp2px", &vp2px_fn);
-            napi_call_function(env, uicontext, vp2px_fn, 1, &decor_height, &offset_px);
-            napi_get_value_double(env, offset_px, &decor_offset);
-        }
-    }
+    decor_offset = Window_Tool_DecorOffset(env, window);
     width = (int32_t)(intptr_t)task->data1;
     height = (int32_t)(intptr_t)task->data2 + (int32_t)SDL_lround(decor_offset);
     napi_create_int32(env, width, &argv[0]);
@@ -2402,32 +2446,7 @@ static napi_value Window_RunSetPos(napi_env env, OHOS_WindowTask *task)
                      (unsigned int)task->key.id);
         goto endfunc;
     }
-    {
-        napi_value get_decor_visible_fn = NULL;
-        napi_value visible_result = NULL;
-        bool decor_visible = false;
-
-        napi_get_named_property(env, window, "getWindowDecorVisible", &get_decor_visible_fn);
-        napi_call_function(env, window, get_decor_visible_fn, 0, NULL, &visible_result);
-        napi_get_value_bool(env, visible_result, &decor_visible);
-
-        if (decor_visible) {
-            napi_value get_decor_height_fn = NULL;
-            napi_value decor_height = NULL;
-            napi_value get_uicontext_fn = NULL;
-            napi_value uicontext = NULL;
-            napi_value vp2px_fn = NULL;
-            napi_value offset_px = NULL;
-
-            napi_get_named_property(env, window, "getWindowDecorHeight", &get_decor_height_fn);
-            napi_call_function(env, window, get_decor_height_fn, 0, NULL, &decor_height);
-            napi_get_named_property(env, window, "getUIContext", &get_uicontext_fn);
-            napi_call_function(env, window, get_uicontext_fn, 0, NULL, &uicontext);
-            napi_get_named_property(env, uicontext, "vp2px", &vp2px_fn);
-            napi_call_function(env, uicontext, vp2px_fn, 1, &decor_height, &offset_px);
-            napi_get_value_double(env, offset_px, &decor_offset);
-        }
-    }
+    decor_offset = Window_Tool_DecorOffset(env, window);
     pos_x = (int32_t)(intptr_t)task->data1;
     pos_y = (int32_t)(intptr_t)task->data2 - (int32_t)SDL_lround(decor_offset);
     napi_create_int32(env, pos_x, &argv[0]);
@@ -2456,8 +2475,15 @@ static napi_value Window_RunSetBordered(napi_env env, OHOS_WindowTask *task)
 {
     napi_value retval = NULL;
     napi_value window = NULL;
-    napi_value decor_visible_fn = NULL;
+    napi_value fn = NULL;
+    napi_value properties = NULL;
+    napi_value drawable_rect = NULL;
+    napi_value result = NULL;
     napi_value bordered = NULL;
+    napi_value argv[2] = { NULL };
+    double decor_offset = 0.0;
+    int32_t width = 0;
+    int32_t height = 0;
 
     SDL_assert(env != NULL);
     SDL_assert(task != NULL);
@@ -2468,9 +2494,28 @@ static napi_value Window_RunSetBordered(napi_env env, OHOS_WindowTask *task)
                      (unsigned int)task->key.id);
         goto endfunc;
     }
+
+    /* 当前可渲染区域的大小：切换装饰时内容区要保持不变 */
+    napi_get_named_property(env, window, "getWindowProperties", &fn);
+    napi_call_function(env, window, fn, 0, NULL, &properties);
+    napi_get_named_property(env, properties, "drawableRect", &drawable_rect);
+    napi_get_named_property(env, drawable_rect, "width", &result);
+    napi_get_value_int32(env, result, &width);
+    napi_get_named_property(env, drawable_rect, "height", &result);
+    napi_get_value_int32(env, result, &height);
+
+    /* 设置标题栏可见性 */
     napi_get_boolean(env, (task->data1 != NULL) ? true : false, &bordered);
-    napi_get_named_property(env, window, "setWindowDecorVisible", &decor_visible_fn);
-    napi_call_function(env, window, decor_visible_fn, 1, &bordered, &retval);
+    napi_get_named_property(env, window, "setWindowDecorVisible", &fn);
+    napi_call_function(env, window, fn, 1, &bordered, NULL);
+
+    /* 装饰偏移 + resize：窗口高度 = 内容区高度 + 装饰偏移 */
+    decor_offset = Window_Tool_DecorOffset(env, window);
+    height += (int32_t)SDL_lround(decor_offset);
+    napi_create_int32(env, width, &argv[0]);
+    napi_create_int32(env, height, &argv[1]);
+    napi_get_named_property(env, window, "resize", &fn);
+    napi_call_function(env, window, fn, 2, argv, &retval);
 
 endfunc:
     retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
@@ -2721,7 +2766,7 @@ void OHOS_Window_SetSize(Uint32 sdl_window_id, int width, int height)
     TaskQueue_Wake(queue);
 }
 
-void OHOS_Window_SetBordered(Uint32 sdl_window_id, SDL_bool bordered, int width, int height)
+void OHOS_Window_SetBordered(Uint32 sdl_window_id, SDL_bool bordered)
 {
     OHOS_TaskKey key;
     OHOS_TaskQueue *queue = NULL;
@@ -2735,12 +2780,6 @@ void OHOS_Window_SetBordered(Uint32 sdl_window_id, SDL_bool bordered, int width,
     SDL_zero(task);
     task.cmd = OHOS_WINDOW_SET_BORDERED;
     task.data1 = (void *)(intptr_t)bordered;
-    Window_Tool_EnqueueTask(queue, &task);
-
-    SDL_zero(task);
-    task.cmd = OHOS_WINDOW_SET_SIZE;
-    task.data1 = (void *)(intptr_t)width;
-    task.data2 = (void *)(intptr_t)height;
     Window_Tool_EnqueueTask(queue, &task);
 
     TaskQueue_Wake(queue);
