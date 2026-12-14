@@ -537,6 +537,26 @@ static napi_value Tool_Napi_CreateUint32(napi_env env, uint32_t value)
     return retval;
 }
 
+static napi_value Tool_Napi_CreateInt32(napi_env env, int32_t value)
+{
+    napi_value retval = NULL;
+    napi_status status;
+
+    status = napi_create_int32(env, value, &retval);
+    Napi_Tool_CheckStatus(status, "napi_create_int32");
+    return retval;
+}
+
+static napi_value Tool_Napi_CreateBoolean(napi_env env, bool value)
+{
+    napi_value retval = NULL;
+    napi_status status;
+
+    status = napi_get_boolean(env, value, &retval);
+    Napi_Tool_CheckStatus(status, "napi_get_boolean");
+    return retval;
+}
+
 static napi_value Tool_Napi_CreateObj(napi_env env)
 {
     napi_value retval = NULL;
@@ -1564,17 +1584,22 @@ static OHOS_WindowTask *Window_Tool_DequeueTask(OHOS_TaskQueue *queue)
     return task;
 }
 
+static bool Window_Tool_DecorVisible(napi_env env, napi_value window)
+{
+    return Tool_Napi_GetBoolean(env, Tool_Napi_CallMethods(env, window, "getWindowDecorVisible", 0, NULL));
+}
+
 static double Window_Tool_DecorOffset(napi_env env, napi_value window)
 {
-    napi_value fn = NULL;
-    napi_value result = NULL;
-    double decor_offset = 0.0;
+    napi_value decor_height_vp = NULL;
+    napi_value uicontext = NULL;
+    double retval = 0.0;
 
-    napi_get_named_property(env, window, "getWindowDecorHeight", &fn);
-    napi_call_function(env, window, fn, 0, NULL, &result);
-    decor_offset = Tool_Napi_GetDouble(env, result);
+    decor_height_vp = Tool_Napi_CallMethods(env, window, "getWindowDecorHeight", 0, NULL);
+    uicontext = Tool_Napi_CallMethods(env, window, "getUIContext", 0, NULL);
+    retval = Tool_Napi_GetDouble(env, Tool_Napi_CallMethods(env, uicontext, "vp2px", 1, &decor_height_vp));
 
-    return decor_offset;
+    return retval;
 }
 
 static void OHOS_Window_ReleaseTask(OHOS_WindowTask *task)
@@ -2475,48 +2500,40 @@ static napi_value Window_RunSetBordered(napi_env env, OHOS_WindowTask *task)
 {
     napi_value retval = NULL;
     napi_value window = NULL;
-    napi_value fn = NULL;
     napi_value properties = NULL;
     napi_value drawable_rect = NULL;
-    napi_value result = NULL;
-    napi_value bordered = NULL;
-    napi_value argv[2] = { NULL };
+    int32_t orin_width = 0.0;
+    int32_t orin_height = 0.0;
     double decor_offset = 0.0;
-    int32_t width = 0;
-    int32_t height = 0;
+    bool orin_decor_visible;
+    napi_value bordered_value = NULL;
+    napi_value argv[2] = { NULL };
 
     SDL_assert(env != NULL);
-    SDL_assert(task != NULL);
-
     window = Window_Tool_Lookup(env, task->key.id);
     if (window == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Window_RunSetBordered: window %u is not registered",
-                     (unsigned int)task->key.id);
         goto endfunc;
     }
+    orin_decor_visible = Tool_Napi_GetBoolean(env, Tool_Napi_CallMethods(env, window, "getWindowDecorVisible", 0, NULL));
+    if (orin_decor_visible == (bool)(intptr_t)task->data1) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO, "Window_RunSetBordered: window %u already has decor visible=%s",
+                      (unsigned int)task->key.id, orin_decor_visible ? "true" : "false");
+        goto endfunc;
+    }
+    properties = Tool_Napi_CallMethods(env, window, "getWindowProperties", 0, NULL);
+    drawable_rect = Tool_Napi_Get(env, properties, "drawableRect");
+    orin_width = (int32_t)Tool_Napi_GetDouble(env, Tool_Napi_Get(env, drawable_rect, "width"));
+    orin_height = (int32_t)Tool_Napi_GetDouble(env, Tool_Napi_Get(env, drawable_rect, "height"));
+    bordered_value = Tool_Napi_CreateBoolean(env, (bool)(intptr_t)task->data1);
+    Tool_Napi_CallMethods(env, window, "setWindowDecorVisible", 1, &bordered_value);
 
-    /* 当前可渲染区域的大小：切换装饰时内容区要保持不变 */
-    napi_get_named_property(env, window, "getWindowProperties", &fn);
-    napi_call_function(env, window, fn, 0, NULL, &properties);
-    napi_get_named_property(env, properties, "drawableRect", &drawable_rect);
-    napi_get_named_property(env, drawable_rect, "width", &result);
-    napi_get_value_int32(env, result, &width);
-    napi_get_named_property(env, drawable_rect, "height", &result);
-    napi_get_value_int32(env, result, &height);
-
-    /* 设置标题栏可见性 */
-    napi_get_boolean(env, (task->data1 != NULL) ? true : false, &bordered);
-    napi_get_named_property(env, window, "setWindowDecorVisible", &fn);
-    napi_call_function(env, window, fn, 1, &bordered, NULL);
-
-    /* 装饰偏移 + resize：窗口高度 = 内容区高度 + 装饰偏移 */
-    decor_offset = Window_Tool_DecorOffset(env, window);
-    height += (int32_t)SDL_lround(decor_offset);
-    napi_create_int32(env, width, &argv[0]);
-    napi_create_int32(env, height, &argv[1]);
-    napi_get_named_property(env, window, "resize", &fn);
-    napi_call_function(env, window, fn, 2, argv, &retval);
-
+    if (!orin_decor_visible) {
+        decor_offset = Window_Tool_DecorOffset(env, window);
+    }
+    orin_height += (int32_t)SDL_lround(decor_offset);
+    argv[0] = Tool_Napi_CreateInt32(env, orin_width);
+    argv[1] = Tool_Napi_CreateInt32(env, orin_height);
+    retval = Tool_Napi_CallMethods(env, window, "resize", 2, argv);
 endfunc:
     retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
     return retval;
