@@ -187,9 +187,9 @@ static napi_threadsafe_function g_ohos_js_tasks_tsf = NULL;
 
 /* .. 3.1.2 tools ...................................................... */
 
-static SDL_bool OHOS_TaskKey_Equal(OHOS_TaskKey value, OHOS_TaskKey other)
+static bool Task_Tool_KeyEqual(OHOS_TaskKey value, OHOS_TaskKey other)
 {
-    return (value.type == other.type && value.id == other.id) ? SDL_TRUE : SDL_FALSE;
+    return (value.type == other.type && value.id == other.id);
 }
 
 /* .. 3.1.3 registration ............................................... */
@@ -251,29 +251,9 @@ static SDL_mutex *g_ohos_task_queues_lock = NULL;
 
 /* .. 3.1.2 forward declarations ...................................................... */
 
-static void OHOS_JS_Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
+static void Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
 
-static void OHOS_JS_Storage_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
-
-/* .. 3.1.3 registeration .............................................. */
-
-static int OHOS_JS_TaskQueue_Init(void)
-{
-    g_ohos_task_queues_lock = SDL_CreateMutex();
-    if (g_ohos_task_queues_lock == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "Out of memory");
-        return -1;
-    }
-    return 0;
-}
-
-static void OHOS_JS_TaskQueue_Quit(void)
-{
-    if (g_ohos_task_queues_lock != NULL) {
-        SDL_DestroyMutex(g_ohos_task_queues_lock);
-        g_ohos_task_queues_lock = NULL;
-    }
-}
+static void Storage_ActivateTask(napi_env env, OHOS_TaskQueue *queue);
 
 /* .. 3.1.4 invocation ................................................. */
 
@@ -300,7 +280,7 @@ static OHOS_TaskQueue *TaskQueue_Request(OHOS_TaskKey key)
 
     SDL_LockMutex(g_ohos_task_queues_lock);
     for (existing = g_ohos_task_queues; existing != NULL; existing = existing->next) {
-        if (OHOS_TaskKey_Equal(queue->key, key)) {
+        if (Task_Tool_KeyEqual(queue->key, key)) {
             break;
         }
     }
@@ -329,7 +309,7 @@ static OHOS_TaskQueue *TaskQueue_Get(OHOS_TaskKey key)
 
     SDL_LockMutex(g_ohos_task_queues_lock);
     for (queue = g_ohos_task_queues; queue != NULL; queue = queue->next) {
-        if (OHOS_TaskKey_Equal(queue->key, key)) {
+        if (Task_Tool_KeyEqual(queue->key, key)) {
             break;
         }
     }
@@ -476,10 +456,10 @@ static void TaskQueue_Activate(napi_env env, napi_value js_cb, void *context, vo
     SDL_UnlockMutex(queue->lock);
     switch (queue->key.type) {
     case OHOS_Task_Window:
-        OHOS_JS_Window_ActivateTask(env, queue);
+        Window_ActivateTask(env, queue);
         break;
     case OHOS_Task_Storage:
-        OHOS_JS_Storage_ActivateTask(env, queue);
+        Storage_ActivateTask(env, queue);
         break;
     default:
         SDL_LogWarn(SDL_LOG_CATEGORY_SYSTEM,
@@ -505,6 +485,26 @@ static void TaskQueue_Wake(OHOS_TaskQueue *queue)
         return;
     }
     napi_call_threadsafe_function(g_ohos_js_tasks_tsf, queue, napi_tsfn_blocking);
+}
+
+/* .. 3.1.3 registeration .............................................. */
+
+static int TaskQueue_Init(void)
+{
+    g_ohos_task_queues_lock = SDL_CreateMutex();
+    if (g_ohos_task_queues_lock == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "Out of memory");
+        return -1;
+    }
+    return 0;
+}
+
+static void TaskQueue_Quit(void)
+{
+    if (g_ohos_task_queues_lock != NULL) {
+        SDL_DestroyMutex(g_ohos_task_queues_lock);
+        g_ohos_task_queues_lock = NULL;
+    }
 }
 
 /* ============================================= 1. Common end ================================================= */
@@ -584,6 +584,34 @@ static napi_value Tool_Napi_CreateObj(napi_env env)
 
     status = napi_create_object(env, &retval);
     Napi_Tool_CheckStatus(status, "napi_create_object");
+    return retval;
+}
+
+static napi_ref Tool_Napi_CreateRef(napi_env env, napi_value value)
+{
+    napi_ref retval = NULL;
+    napi_status status;
+
+    status = napi_create_reference(env, value, 1, &retval);
+    Napi_Tool_CheckStatus(status, "napi_create_reference");
+
+    return retval;
+}
+
+static void Tool_Napi_DeleteRef(napi_env env, napi_ref *ref)
+{
+    napi_delete_reference(env, *ref);
+    ref = NULL;
+}
+
+static napi_valuetype Tool_Napi_TypeOf(napi_env env, napi_value value)
+{
+    napi_valuetype retval = napi_undefined;
+    napi_status status;
+
+    status = napi_typeof(env, value, &retval);
+    Napi_Tool_CheckStatus(status, "napi_typeof");
+    
     return retval;
 }
 
@@ -720,19 +748,19 @@ static napi_value Tool_Napi_PromiseFinally(napi_env env, napi_value promise, nap
 /* .. 2.0.1 forward declarations ....................................... */
 
 /* Input callbacks registered by OHOS_Node_RegisterEvents (module 7). */
-static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event);
-static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event);
-static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event);
-static void OHOS_Node_OnFocus(ArkUI_NodeEvent *event);
-static void OHOS_Node_OnBlur(ArkUI_NodeEvent *event);
-static void OHOS_Node_OnAxis(ArkUI_NodeEvent *event);
-static void OHOS_Node_OnNodeEvent(ArkUI_NodeEvent *event);
+static void Node_Event_OnTouch(ArkUI_NodeEvent *event);
+static void Node_Event_OnMouse(ArkUI_NodeEvent *event);
+static void Node_Event_OnKey(ArkUI_NodeEvent *event);
+static void Node_Event_OnFocus(ArkUI_NodeEvent *event);
+static void Node_Event_OnBlur(ArkUI_NodeEvent *event);
+static void Node_Event_OnAxis(ArkUI_NodeEvent *event);
+static void Node_Event_OnEvent(ArkUI_NodeEvent *event);
 
 /* ---- 2.1 Module: SurfaceHolder -------------------------------------------- */
 
 /* .. 2.1.1 Callbacks .................................................. */
 
-static void OHOS_SurfaceHolder_OnCreated(OH_ArkUI_SurfaceHolder *holder)
+static void SurfaceHolder_Event_OnCreated(OH_ArkUI_SurfaceHolder *holder)
 {
     OHNativeWindow *native_window = NULL;
     Uint32 id = 0;
@@ -748,7 +776,7 @@ static void OHOS_SurfaceHolder_OnCreated(OH_ArkUI_SurfaceHolder *holder)
     OHOS_EventQueue_Post(&event);
 }
 
-static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_t width, uint64_t height)
+static void SurfaceHolder_Event_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_t width, uint64_t height)
 {
     SDL_Event event;
     Uint32 id;
@@ -764,7 +792,7 @@ static void OHOS_SurfaceHolder_OnChanged(OH_ArkUI_SurfaceHolder *holder, uint64_
     OHOS_EventQueue_Post(&event);
 }
 
-static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
+static void SurfaceHolder_Event_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
 {
     SDL_Event event;
     Uint32 id;
@@ -776,7 +804,7 @@ static void OHOS_SurfaceHolder_OnDestroyed(OH_ArkUI_SurfaceHolder *holder)
     OHOS_EventQueue_Post(&event);
 }
 
-static void OHOS_SurfaceHolder_OnShown(OH_ArkUI_SurfaceHolder *holder)
+static void SurfaceHolder_Event_OnShown(OH_ArkUI_SurfaceHolder *holder)
 {
     (void)holder;
     // TODO: Used to display the hiding and disappearing of layers
@@ -834,35 +862,35 @@ static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id
     int32_t result;
     void *user_data = (void *)(intptr_t)sdl_window_id;
 
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_TOUCH_EVENT, user_data, OHOS_Node_OnTouchEvent);
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_TOUCH_EVENT, user_data, Node_Event_OnTouch);
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_TOUCH_EVENT failed (%d)", (int)result);
     }
 
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_MOUSE, user_data, OHOS_Node_OnMouse);
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_MOUSE, user_data, Node_Event_OnMouse);
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_MOUSE failed (%d)", (int)result);
     }
 
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_KEY_EVENT, user_data, OHOS_Node_OnKeyEvent);
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_KEY_EVENT, user_data, Node_Event_OnKey);
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_KEY_EVENT failed (%d)", (int)result);
     }
 
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_FOCUS, user_data, OHOS_Node_OnFocus);
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_FOCUS, user_data, Node_Event_OnFocus);
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_FOCUS failed (%d)", (int)result);
     }
 
-    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_BLUR, user_data, OHOS_Node_OnBlur);
+    result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_BLUR, user_data, Node_Event_OnBlur);
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_BLUR failed (%d)", (int)result);
     }
 
     // Currently, this set of interfaces does not support the NODE_ON_AXIS event, and callback registration needs to be completed using the old ArkUI_NativeNodeAPI_1
-    // result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_AXIS, user_data, OHOS_Node_OnAxis);
+    // result = OH_ArkUI_NativeModule_RegisterCommonEvent(node, NODE_ON_AXIS, user_data, Node_Event_OnAxis);
     // if (result != ARKUI_ERROR_CODE_NO_ERROR) {
-    //     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: OHOS_Node_OnAxis failed (%d)", (int)result);
+    //     SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: Node_Event_OnAxis failed (%d)", (int)result);
     // }
 
     /* After the subsequent SDK update, the interface channel for registering general node events will be restored. */
@@ -871,7 +899,7 @@ static void OHOS_Node_RegisterEvents(ArkUI_NodeHandle node, Uint32 sdl_window_id
     if (result != ARKUI_ERROR_CODE_NO_ERROR) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OHOS_Node_RegisterEvents: NODE_ON_AXIS failed (%d)", (int)result);
     } else {
-        node_api->addNodeEventReceiver(node, OHOS_Node_OnNodeEvent);
+        node_api->addNodeEventReceiver(node, Node_Event_OnEvent);
     }
 }
 
@@ -902,9 +930,9 @@ static ArkUI_NodeHandle OHOS_Node_CreateXComponentWithSurfaceHolder(uint32_t sdl
     holder = OH_ArkUI_SurfaceHolder_Create(xcomponent);
     callback = OH_ArkUI_SurfaceCallback_Create();
     OH_ArkUI_SurfaceHolder_SetUserData(holder, (void *)(intptr_t)sdl_window_id);
-    OH_ArkUI_SurfaceCallback_SetSurfaceCreatedEvent(callback, OHOS_SurfaceHolder_OnCreated);
-    OH_ArkUI_SurfaceCallback_SetSurfaceChangedEvent(callback, OHOS_SurfaceHolder_OnChanged);
-    OH_ArkUI_SurfaceCallback_SetSurfaceDestroyedEvent(callback, OHOS_SurfaceHolder_OnDestroyed);
+    OH_ArkUI_SurfaceCallback_SetSurfaceCreatedEvent(callback, SurfaceHolder_Event_OnCreated);
+    OH_ArkUI_SurfaceCallback_SetSurfaceChangedEvent(callback, SurfaceHolder_Event_OnChanged);
+    OH_ArkUI_SurfaceCallback_SetSurfaceDestroyedEvent(callback, SurfaceHolder_Event_OnDestroyed);
     SDL_LogInfo(SDL_LOG_CATEGORY_VIDEO, "OHOS xcomponent: node=%p holder=%p callback=%p add=%d",
                 (void *)xcomponent, (void *)holder, (void *)callback,
                 (int)OH_ArkUI_SurfaceHolder_AddSurfaceCallback(holder, callback));
@@ -1001,57 +1029,6 @@ static int Factory_Tool_Check(napi_env env, napi_value factories)
 
     return 0;
 }
-
-/* ---- 3.3 Registeration ---------------------------------------------------- */
-
-static int Factory_Init(napi_env env, napi_value factories)
-{
-    napi_value names = NULL;
-    uint32_t count = 0;
-
-    if (OHOS_JS_Factory_Tool_Check(env, factories)) {
-        return -1;
-    }
-    napi_get_property_names(env, factories, &names);
-    napi_get_array_length(env, names, &count);
-
-    for (uint32_t i = 0; i < count; ++i) {
-        napi_value key = NULL, value = NULL;
-        napi_valuetype type = napi_undefined;
-        OHOS_FactoryEntry *entry;
-        size_t written = 0;
-
-        napi_get_element(env, names, i, &key);
-        napi_get_property(env, factories, key, &value);
-        napi_typeof(env, value, &type);
-        if (type != napi_function) {
-            continue;
-        }
-        if (g_ohos_factory_count >= SDL_arraysize(g_ohos_factories)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "OHOS_JS_Factory_Init: the factory table is full");
-            return -1;
-        }
-        entry = &g_ohos_factories[g_ohos_factory_count];
-        napi_get_value_string_utf8(env, key, entry->name, sizeof(entry->name), &written);
-
-        napi_create_reference(env, value, 1, &entry->ref);
-        ++g_ohos_factory_count;
-    }
-    return 0;
-}
-
-static void Factory_Quit(napi_env env)
-{
-    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
-        if (g_ohos_factories[i].ref != NULL) {
-            napi_delete_reference(env, g_ohos_factories[i].ref);
-            g_ohos_factories[i].ref = NULL;
-        }
-    }
-    SDL_zero(g_ohos_factories);
-    g_ohos_factory_count = 0;
-}
-
 /* ---- 3.4 Invocation ------------------------------------------------------- */
 
 static napi_value Factory_CallRecord(napi_env env, const char *name)
@@ -1103,7 +1080,7 @@ static napi_value Factory_Call(napi_env env, const char *bucket, const char *nam
                     "OHOS_JS_Factory_Call: the bucket or the name is missing");
         return NULL;
     }
-    record = OHOS_JS_Factory_CallRecord(env, bucket);
+    record = Factory_CallRecord(env, bucket);
     if (record == NULL) {
         /* CallRecord already reported why the factory could not be called. */
         return NULL;
@@ -1120,6 +1097,57 @@ static napi_value Factory_Call(napi_env env, const char *bucket, const char *nam
     napi_call_function(env, record, fn, argc, argv, &retval);
     return retval;
 }
+
+/* ---- 3.3 Registeration ---------------------------------------------------- */
+
+static int Factory_Init(napi_env env, napi_value factories)
+{
+    napi_value names = NULL;
+    uint32_t count = 0;
+
+    if (Factory_Tool_Check(env, factories)) {
+        return -1;
+    }
+    napi_get_property_names(env, factories, &names);
+    napi_get_array_length(env, names, &count);
+
+    for (uint32_t i = 0; i < count; ++i) {
+        napi_value key = NULL, value = NULL;
+        napi_valuetype type = napi_undefined;
+        OHOS_FactoryEntry *entry;
+        size_t written = 0;
+
+        napi_get_element(env, names, i, &key);
+        napi_get_property(env, factories, key, &value);
+        napi_typeof(env, value, &type);
+        if (type != napi_function) {
+            continue;
+        }
+        if (g_ohos_factory_count >= SDL_arraysize(g_ohos_factories)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "OHOS_JS_Factory_Init: the factory table is full");
+            return -1;
+        }
+        entry = &g_ohos_factories[g_ohos_factory_count];
+        napi_get_value_string_utf8(env, key, entry->name, sizeof(entry->name), &written);
+
+        napi_create_reference(env, value, 1, &entry->ref);
+        ++g_ohos_factory_count;
+    }
+    return 0;
+}
+
+static void Factory_Quit(napi_env env)
+{
+    for (size_t i = 0; i < g_ohos_factory_count; ++i) {
+        if (g_ohos_factories[i].ref != NULL) {
+            napi_delete_reference(env, g_ohos_factories[i].ref);
+            g_ohos_factories[i].ref = NULL;
+        }
+    }
+    SDL_zero(g_ohos_factories);
+    g_ohos_factory_count = 0;
+}
+
 
 /* ============================================= 3. Factory end ================================================ */
 
@@ -1940,7 +1968,7 @@ static napi_value OHOS_JS_Window_OnTaskDone(napi_env env, napi_callback_info inf
     queue = task->queue;
     OHOS_Window_ReleaseTask(task);
 
-    OHOS_JS_Window_ActivateTask(env, queue);
+    Window_ActivateTask(env, queue);
     napi_get_undefined(env, &retval);
 
     return retval;
@@ -2576,7 +2604,7 @@ static void Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue)
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
                     "");
         OHOS_Window_ReleaseTask(task);
-        OHOS_JS_Window_ActivateTask(env, queue);
+        Window_ActivateTask(env, queue);
         return;
     }
 
@@ -3233,7 +3261,7 @@ int OHOS_Window_Flash(Uint32 sdl_window_id, SDL_FlashOperation operation)
 
 /* .. 7.2.1 Callbacks ..................................................*/
 
-static void OHOS_Node_OnAxis(ArkUI_NodeEvent *event)
+static void Node_Event_OnAxis(ArkUI_NodeEvent *event)
 {
     ArkUI_UIInputEvent *input_event = NULL;
     Uint32 sdl_window_id = 0;
@@ -3297,7 +3325,7 @@ static void OHOS_Node_OnAxis(ArkUI_NodeEvent *event)
     OHOS_EventQueue_Post(&sdl_event);
 }
 
-static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
+static void Node_Event_OnMouse(ArkUI_NodeEvent *event)
 {
     ArkUI_UIInputEvent *input_event;
     OHOS_FloatPair position, delta;
@@ -3357,7 +3385,7 @@ static void OHOS_Node_OnMouse(ArkUI_NodeEvent *event)
     OHOS_EventQueue_Post(&sdl_event);
 }
 
-static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event)
+static void Node_Event_OnKey(ArkUI_NodeEvent *event)
 {
     ArkUI_UIInputEvent *input_event;
     ArkUI_KeyEventType key_event_type;
@@ -3403,7 +3431,7 @@ static void OHOS_Node_OnKeyEvent(ArkUI_NodeEvent *event)
     OHOS_EventQueue_Post(&sdl_event);
 }
 
-static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event)
+static void Node_Event_OnTouch(ArkUI_NodeEvent *event)
 {
     ArkUI_UIInputEvent *input_event;
     OHOS_FloatPair position;
@@ -3452,7 +3480,7 @@ static void OHOS_Node_OnTouchEvent(ArkUI_NodeEvent *event)
     OHOS_EventQueue_Post(&sdl_event);
 }
 
-static void OHOS_Node_OnFocus(ArkUI_NodeEvent *event)
+static void Node_Event_OnFocus(ArkUI_NodeEvent *event)
 {
     SDL_Event sdl_event;
     Uint32 sdl_window_id;
@@ -3468,15 +3496,15 @@ static void OHOS_Node_OnFocus(ArkUI_NodeEvent *event)
     sdl_event.user.code = OHOS_WINDOW_EVENT_FOCUS_CHANGED;
 }
 
-static void OHOS_Node_OnBlur(ArkUI_NodeEvent *event)
+static void Node_Event_OnBlur(ArkUI_NodeEvent *event)
 {
     OHOS_Node_PushFocusEvent(event, SDL_FALSE);
 }
 
-static void OHOS_Node_OnNodeEvent(ArkUI_NodeEvent *event)
+static void Node_Event_OnEvent(ArkUI_NodeEvent *event)
 {
     if (OH_ArkUI_NodeEvent_GetEventType(event) == NODE_ON_AXIS) {
-        OHOS_Node_OnAxis(event);
+        Node_Event_OnAxis(event);
     }
 }
 
@@ -3614,7 +3642,7 @@ static void OHOS_JS_Library_Quit(void)
 
 /* ---- 9.4 Invocation ------------------------------------------------------ */
 
-static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnCreate(napi_env env, napi_callback_info info)
 {
     size_t argc = OHOS_ARGS_ONCREATE_MAX;
     napi_value argv[OHOS_ARGS_ONCREATE_MAX] = { NULL };
@@ -3640,7 +3668,7 @@ static napi_value OHOS_Napi_HandleAbilityOnCreate(napi_env env, napi_callback_in
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnWindowStageCreate(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3650,7 +3678,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageCreate(napi_env env, napi_
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
 
     if (OHOS_JS_Window_Init(env, argv[0]) ||
-        OHOS_JS_TaskQueue_Init()) {
+        TaskQueue_Init()) {
         SDL_LogError(SDL_LOG_CATEGORY_SYSTEM, "");
         goto endfunc;
     }
@@ -3662,7 +3690,7 @@ endfunc:
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnWindowStageWillDestroy(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnWindowStageWillDestroy(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3671,13 +3699,13 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageWillDestroy(napi_env env, 
     napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
 
     OHOS_JS_Window_Quit(env);
-    OHOS_JS_TaskQueue_Quit();
+    TaskQueue_Quit();
 
     napi_get_undefined(env, &retval);
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnWindowStageRestore(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnWindowStageRestore(napi_env env, napi_callback_info info)
 {
     size_t argc = 2;
     napi_value argv[2] = { NULL, NULL };
@@ -3689,7 +3717,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageRestore(napi_env env, napi
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnWindowStageDestroy(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnWindowStageDestroy(napi_env env, napi_callback_info info)
 {
     napi_value retval = NULL;
     OHOS_JS_Window_Quit(env);
@@ -3697,7 +3725,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWindowStageDestroy(napi_env env, napi
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnWillForeground(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnWillForeground(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3710,7 +3738,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWillForeground(napi_env env, napi_cal
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnForeground(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnForeground(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3722,7 +3750,7 @@ static napi_value OHOS_Napi_HandleAbilityOnForeground(napi_env env, napi_callbac
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnDidForeground(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnDidForeground(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3735,7 +3763,7 @@ static napi_value OHOS_Napi_HandleAbilityOnDidForeground(napi_env env, napi_call
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnWillBackground(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnWillBackground(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3748,7 +3776,7 @@ static napi_value OHOS_Napi_HandleAbilityOnWillBackground(napi_env env, napi_cal
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnBackground(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnBackground(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3760,7 +3788,7 @@ static napi_value OHOS_Napi_HandleAbilityOnBackground(napi_env env, napi_callbac
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnDidBackground(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnDidBackground(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3772,7 +3800,7 @@ static napi_value OHOS_Napi_HandleAbilityOnDidBackground(napi_env env, napi_call
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnPrepareToTerminate(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnPrepareToTerminate(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3788,7 +3816,7 @@ static napi_value OHOS_Napi_HandleAbilityOnPrepareToTerminate(napi_env env, napi
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnPrepareToTerminateAsync(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnPrepareToTerminateAsync(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3804,7 +3832,7 @@ static napi_value OHOS_Napi_HandleAbilityOnPrepareToTerminateAsync(napi_env env,
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnConfigurationUpdate(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnConfigurationUpdate(napi_env env, napi_callback_info info)
 {
     size_t argc = 2;
     napi_value argv[2] = { NULL, NULL };
@@ -3816,7 +3844,7 @@ static napi_value OHOS_Napi_HandleAbilityOnConfigurationUpdate(napi_env env, nap
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnMemoryLevel(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnMemoryLevel(napi_env env, napi_callback_info info)
 {
     size_t argc = 2;
     napi_value argv[2] = { NULL, NULL };
@@ -3832,7 +3860,7 @@ static napi_value OHOS_Napi_HandleAbilityOnMemoryLevel(napi_env env, napi_callba
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleAbilityOnDestroy(napi_env env, napi_callback_info info)
+static napi_value Handles_Ability_OnDestroy(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
     napi_value argv[1] = { NULL };
@@ -3848,7 +3876,7 @@ static napi_value OHOS_Napi_HandleAbilityOnDestroy(napi_env env, napi_callback_i
     return retval;
 }
 
-static napi_value OHOS_Napi_HandleNodeContent(napi_env env, napi_callback_info info)
+static napi_value Handles_NodeContent_Register(napi_env env, napi_callback_info info)
 {
     size_t argc = 2;
     napi_value argv[2] = { NULL };
@@ -3869,26 +3897,26 @@ static napi_value OHOS_Napi_HandleNodeContent(napi_env env, napi_callback_info i
 }
 /* ============================================= 9. Handles end =============================================== */
 
-static napi_value OHOS_Napi_InitModule(napi_env env, napi_value exports)
+static napi_value Handles_Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
-        { "handleAbilityOnCreate", NULL, OHOS_Napi_HandleAbilityOnCreate, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnWindowStageCreate", NULL, OHOS_Napi_HandleAbilityOnWindowStageCreate, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnWindowStageWillDestroy", NULL, OHOS_Napi_HandleAbilityOnWindowStageWillDestroy, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnWindowStageRestore", NULL, OHOS_Napi_HandleAbilityOnWindowStageRestore, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnWindowStageDestroy", NULL, OHOS_Napi_HandleAbilityOnWindowStageDestroy, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnWillForeground", NULL, OHOS_Napi_HandleAbilityOnWillForeground, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnForeground", NULL, OHOS_Napi_HandleAbilityOnForeground, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnDidForeground", NULL, OHOS_Napi_HandleAbilityOnDidForeground, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnWillBackground", NULL, OHOS_Napi_HandleAbilityOnWillBackground, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnBackground", NULL, OHOS_Napi_HandleAbilityOnBackground, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnDidBackground", NULL, OHOS_Napi_HandleAbilityOnDidBackground, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnPrepareToTerminate", NULL, OHOS_Napi_HandleAbilityOnPrepareToTerminate, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnPrepareToTerminateAsync", NULL, OHOS_Napi_HandleAbilityOnPrepareToTerminateAsync, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnConfigurationUpdate", NULL, OHOS_Napi_HandleAbilityOnConfigurationUpdate, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnMemoryLevel", NULL, OHOS_Napi_HandleAbilityOnMemoryLevel, NULL, NULL, NULL, napi_default, NULL },
-        { "handleAbilityOnDestroy", NULL, OHOS_Napi_HandleAbilityOnDestroy, NULL, NULL, NULL, napi_default, NULL },
-        { "handleNodeContent", NULL, OHOS_Napi_HandleNodeContent, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnCreate", NULL, Handles_Ability_OnCreate, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnWindowStageCreate", NULL, Handles_Ability_OnWindowStageCreate, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnWindowStageWillDestroy", NULL, Handles_Ability_OnWindowStageWillDestroy, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnWindowStageRestore", NULL, Handles_Ability_OnWindowStageRestore, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnWindowStageDestroy", NULL, Handles_Ability_OnWindowStageDestroy, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnWillForeground", NULL, Handles_Ability_OnWillForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnForeground", NULL, Handles_Ability_OnForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnDidForeground", NULL, Handles_Ability_OnDidForeground, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnWillBackground", NULL, Handles_Ability_OnWillBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnBackground", NULL, Handles_Ability_OnBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnDidBackground", NULL, Handles_Ability_OnDidBackground, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnPrepareToTerminate", NULL, Handles_Ability_OnPrepareToTerminate, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnPrepareToTerminateAsync", NULL, Handles_Ability_OnPrepareToTerminateAsync, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnConfigurationUpdate", NULL, Handles_Ability_OnConfigurationUpdate, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnMemoryLevel", NULL, Handles_Ability_OnMemoryLevel, NULL, NULL, NULL, napi_default, NULL },
+        { "handleAbilityOnDestroy", NULL, Handles_Ability_OnDestroy, NULL, NULL, NULL, napi_default, NULL },
+        { "handleNodeContentRegister", NULL, Handles_NodeContent_Register, NULL, NULL, NULL, napi_default, NULL },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 
@@ -3899,13 +3927,13 @@ static napi_module g_ohos_napi_module = {
     .nm_version = 1,
     .nm_flags = 0,
     .nm_filename = NULL,
-    .nm_register_func = OHOS_Napi_InitModule,
+    .nm_register_func = Handles_Init,
     .nm_modname = "SDL2",
     .nm_priv = NULL,
     .reserved = { 0 }
 };
 
-__attribute__((constructor)) void OHOS_Napi_RegisterModule(void)
+__attribute__((constructor)) void Handles_RegisterModule(void)
 {
     napi_module_register(&g_ohos_napi_module);
 }

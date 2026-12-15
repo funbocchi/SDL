@@ -49,4 +49,4 @@ export const handleAbilityOnDestroy: () => void;
  * Creates the XComponent of the given SDL window, binds a SurfaceHolder to it and adds
  * the node to the NodeContent the page provides. Called from the page aboutToAppear.
  */
-export const handleNodeContent: (nodeContent: NodeContent, sdlWindowId: number) => boolean;
+export const handleNodeContentRegister: (nodeContent: NodeContent, sdlWindowId: number) => boolean;

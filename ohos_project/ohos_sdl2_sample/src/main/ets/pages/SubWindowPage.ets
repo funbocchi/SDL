@@ -1,5 +1,5 @@
 import { NodeContent } from '@kit.ArkUI'
-import { handleNodeContent } from 'libSDL2.so'
+import { handleNodeContentRegister } from 'libSDL2.so'
 import { SDL_CREATE_INFO_KEY } from '../common/SDLConstants';
 
 /* Creation information the native side hands to this page through its LocalStorage. */
@@ -22,7 +22,7 @@ struct SubWindowPage {
     if (createInfo === undefined) {
       return;
     }
-    handleNodeContent(this.nodeContent, createInfo.sdlWindowId);
+    handleNodeContentRegister(this.nodeContent, createInfo.sdlWindowId);
   }
 
   build() {
