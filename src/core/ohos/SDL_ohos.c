@@ -2596,39 +2596,69 @@ int OHOS_Window_Create(Uint32 sdl_window_id, SDL_bool bordered, int width, int h
     key.id = sdl_window_id;
     queue = TaskQueue_Request(key);
     if (queue == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "OHOS_Window_Create: cannot create the queue of window %u",
+                     (unsigned int)sdl_window_id);
         return -1;
     }
 
     sync = Sync_Create();
     if (sync == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "OHOS_Window_Create: cannot create the sync of window %u",
+                     (unsigned int)sdl_window_id);
+        TaskQueue_Unlink(queue);
+        TaskQueue_Release(queue);
         return -1;
     }
+
     SDL_zero(task);
     task.cmd = OHOS_WINDOW_CREATE;
     Window_Tool_EnqueueTask(queue, &task);
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Create: queued the create task of window %u",
+                 (unsigned int)sdl_window_id);
+
     SDL_zero(task);
     task.cmd = OHOS_WINDOW_SET_SIZE;
     task.data1 = (void *)(intptr_t)width;
     task.data2 = (void *)(intptr_t)height;
     Window_Tool_EnqueueTask(queue, &task);
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Create: queued the size task of window %u, %dx%d",
+                 (unsigned int)sdl_window_id, width, height);
+
     SDL_zero(task);
     task.cmd = OHOS_WINDOW_SET_POS;
     task.data1 = (void *)(intptr_t)pos_x;
     task.data2 = (void *)(intptr_t)pos_y;
     Window_Tool_EnqueueTask(queue, &task);
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Create: queued the position task of window %u, %d,%d",
+                 (unsigned int)sdl_window_id, pos_x, pos_y);
+
     SDL_zero(task);
     task.cmd = OHOS_WINDOW_SET_BORDERED;
     task.data1 = (void *)(intptr_t)bordered;
     task.sync = sync;
     Sync_AddRef(sync);
     Window_Tool_EnqueueTask(queue, &task);
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Create: queued the bordered task of window %u, bordered=%d",
+                 (unsigned int)sdl_window_id, (int)bordered);
 
     TaskQueue_Wake(queue);
 
     if (Sync_Wait(sync, OHOS_WINDOW_CREATE_TIMEOUT)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Create: window %u creation timed out",
+                    (unsigned int)sdl_window_id);
         Sync_Release(sync);
         return SDL_SetError("OHOS window creation timed out");
     }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Create: window %u created",
+                 (unsigned int)sdl_window_id);
     Sync_Release(sync);
     return 0;
 }
@@ -2719,101 +2749,201 @@ void OHOS_Window_SetBordered(Uint32 sdl_window_id, SDL_bool bordered)
     OHOS_TaskQueue *queue = NULL;
     OHOS_WindowTask task;
 
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
     queue = TaskQueue_Get(key);
     if (queue == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "");
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "OHOS_Window_SetBordered: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
     SDL_zero(task);
     task.cmd = OHOS_WINDOW_SET_BORDERED;
     task.data1 = (void *)(intptr_t)bordered;
-    Window_Tool_EnqueueTask(queue, &task);
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_SetBordered: cannot queue the bordered task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_SetBordered: queued the bordered task of window %u, bordered=%d",
+                 (unsigned int)sdl_window_id, (int)bordered);
 
     TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_SetTitle(Uint32 sdl_window_id, const char *title)
 {
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
     char *copy = NULL;
+    OHOS_WindowTask task;
 
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "OHOS_Window_SetTitle: window %u has no queue",
+                     (unsigned int)sdl_window_id);
+        return;
+    }
     copy = SDL_strdup(title ? title : "");
     if (copy == NULL) {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
-                    "OHOS_Window_SetTitle: out of memory for the title copy by (%u)",
-                    sdl_window_id);
+                    "OHOS_Window_SetTitle: out of memory for the title copy of window %u",
+                    (unsigned int)sdl_window_id);
         return;
     }
-    if (OHOS_Window_SubmitTask(sdl_window_id, OHOS_WINDOW_SET_TITLE, copy, NULL, NULL) != 0) {
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SET_TITLE;
+    task.data1 = copy;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
         SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
-                    "OHOS_Window_SetTitle: %s", SDL_GetError());
-        SDL_free(copy); /* 未入队，归属仍在 SDL 线程 */
+                    "OHOS_Window_SetTitle: cannot queue the title task of window %u",
+                    (unsigned int)sdl_window_id);
+        SDL_free(copy);          /* 未入队，归属仍在 SDL 线程 */
+        return;
     }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_SetTitle: queued the title task of window %u, title='%s'",
+                 (unsigned int)sdl_window_id, copy);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_Show(Uint32 sdl_window_id)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for show request", sdl_window_id);
+                     "OHOS_Window_Show: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_SHOW;
-    request->sdl_window_id = sdl_window_id;
-    request->shown = SDL_TRUE;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SHOW;
+    task.data1 = (void *)(intptr_t)SDL_TRUE;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Show: cannot queue the show task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Show: queued the show task of window %u",
+                 (unsigned int)sdl_window_id);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_Hide(Uint32 sdl_window_id)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for hide request", sdl_window_id);
+                     "OHOS_Window_Hide: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_SHOW;
-    request->sdl_window_id = sdl_window_id;
-    request->shown = SDL_FALSE;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SHOW;
+    task.data1 = (void *)(intptr_t)SDL_FALSE;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Hide: cannot queue the hide task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Hide: queued the hide task of window %u",
+                 (unsigned int)sdl_window_id);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_SetMinimumSize(Uint32 sdl_window_id, int width, int height)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for set-minimum-size request", sdl_window_id);
+                     "OHOS_Window_SetMinimumSize: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_SET_MINIMUM_SIZE;
-    request->sdl_window_id = sdl_window_id;
-    request->width = width;
-    request->height = height;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SET_MINIMUM_SIZE;
+    task.data1 = (void *)(intptr_t)width;
+    task.data2 = (void *)(intptr_t)height;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_SetMinimumSize: cannot queue the task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_SetMinimumSize: queued the task of window %u, %dx%d",
+                 (unsigned int)sdl_window_id, width, height);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_SetMaximumSize(Uint32 sdl_window_id, int width, int height)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for set-maximum-size request", sdl_window_id);
+                     "OHOS_Window_SetMaximumSize: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_SET_MAXIMUM_SIZE;
-    request->sdl_window_id = sdl_window_id;
-    request->width = width;
-    request->height = height;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SET_MAXIMUM_SIZE;
+    task.data1 = (void *)(intptr_t)width;
+    task.data2 = (void *)(intptr_t)height;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_SetMaximumSize: cannot queue the task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_SetMaximumSize: queued the task of window %u, %dx%d",
+                 (unsigned int)sdl_window_id, width, height);
+
+    TaskQueue_Wake(queue);
 }
 
 int OHOS_Window_SetOpacity(Uint32 sdl_window_id, float opacity)
@@ -2841,78 +2971,158 @@ int OHOS_Window_SetInputFocus(Uint32 sdl_window_id)
 
 void OHOS_Window_Raise(Uint32 sdl_window_id)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for raise request", sdl_window_id);
+                     "OHOS_Window_Raise: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_RAISE;
-    request->sdl_window_id = sdl_window_id;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_RAISE;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Raise: cannot queue the raise task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Raise: queued the raise task of window %u",
+                 (unsigned int)sdl_window_id);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_Maximize(Uint32 sdl_window_id)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for maximize request", sdl_window_id);
+                     "OHOS_Window_Maximize: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_MAXIMIZE;
-    request->sdl_window_id = sdl_window_id;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_MAXIMIZE;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Maximize: cannot queue the maximize task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Maximize: queued the maximize task of window %u",
+                 (unsigned int)sdl_window_id);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_Minimize(Uint32 sdl_window_id)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for minimize request", sdl_window_id);
+                     "OHOS_Window_Minimize: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_MINIMIZE;
-    request->sdl_window_id = sdl_window_id;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_MINIMIZE;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Minimize: cannot queue the minimize task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Minimize: queued the minimize task of window %u",
+                 (unsigned int)sdl_window_id);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_Restore(Uint32 sdl_window_id)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for restore request", sdl_window_id);
+                     "OHOS_Window_Restore: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_RESTORE;
-    request->sdl_window_id = sdl_window_id;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_RESTORE;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_Restore: cannot queue the restore task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_Restore: queued the restore task of window %u",
+                 (unsigned int)sdl_window_id);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_SetResizable(Uint32 sdl_window_id, SDL_bool resizable)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for set-resizable request", sdl_window_id);
+                     "OHOS_Window_SetResizable: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_SET_RESIZABLE;
-    request->sdl_window_id = sdl_window_id;
-    request->resizable = resizable;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SET_RESIZABLE;
+    task.data1 = (void *)(intptr_t)resizable;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_SetResizable: cannot queue the resizable task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_SetResizable: queued the resizable task of window %u, resizable=%d",
+                 (unsigned int)sdl_window_id, (int)resizable);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_SetAlwaysOnTop(Uint32 sdl_window_id, SDL_bool on_top)
@@ -2925,18 +3135,34 @@ void OHOS_Window_SetAlwaysOnTop(Uint32 sdl_window_id, SDL_bool on_top)
 
 void OHOS_Window_SetFullscreen(Uint32 sdl_window_id, SDL_bool fullscreen)
 {
-    OHOS_WindowRequest *request = NULL;
+    OHOS_TaskKey key;
+    OHOS_TaskQueue *queue = NULL;
+    OHOS_WindowTask task;
 
-    request = (OHOS_WindowRequest *)SDL_calloc(1, sizeof(OHOS_WindowRequest));
-    if (request == NULL) {
+    key.type = OHOS_Task_Window;
+    key.id = sdl_window_id;
+
+    queue = TaskQueue_Get(key);
+    if (queue == NULL) {
         SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                     "OHOS window %u: out of memory for set-fullscreen request", sdl_window_id);
+                     "OHOS_Window_SetFullscreen: window %u has no queue",
+                     (unsigned int)sdl_window_id);
         return;
     }
-    request->cmd = OHOS_WINDOW_SET_FULLSCREEN;
-    request->sdl_window_id = sdl_window_id;
-    request->fullscreen = fullscreen;
-    napi_call_threadsafe_function(g_ohos_window_request_tsf, request, napi_tsfn_nonblocking);
+    SDL_zero(task);
+    task.cmd = OHOS_WINDOW_SET_FULLSCREEN;
+    task.data1 = (void *)(intptr_t)fullscreen;
+    if (Window_Tool_EnqueueTask(queue, &task) != 0) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO,
+                    "OHOS_Window_SetFullscreen: cannot queue the fullscreen task of window %u",
+                    (unsigned int)sdl_window_id);
+        return;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                 "OHOS_Window_SetFullscreen: queued the fullscreen task of window %u, fullscreen=%d",
+                 (unsigned int)sdl_window_id, (int)fullscreen);
+
+    TaskQueue_Wake(queue);
 }
 
 void OHOS_Window_SetMouseGrab(Uint32 sdl_window_id, SDL_bool grabbed)
