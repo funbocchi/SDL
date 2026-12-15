@@ -456,7 +456,8 @@ static void TaskQueue_Activate(napi_env env, napi_value js_cb, void *context, vo
     OHOS_TaskQueue *queue = (OHOS_TaskQueue *)data;
 
     if (queue == NULL) {
-        SDL_LogWarn();
+        SDL_LogWarn(SDL_LOG_CATEGORY_SYSTEM,
+                    "TaskQueue_Activate: the queue is NULL");
         return;
     }
 
@@ -465,6 +466,9 @@ static void TaskQueue_Activate(napi_env env, napi_value js_cb, void *context, vo
     SDL_LockMutex(queue->lock);
     if (queue->busy) {
         SDL_UnlockMutex(queue->lock);
+        SDL_LogDebug(SDL_LOG_CATEGORY_SYSTEM,
+                     "TaskQueue_Activate: queue %u (type %u) is busy, the wake is ignored",
+                     (unsigned int)queue->key.id, (unsigned int)queue->key.type);
         return;
     } else {
         queue->busy = SDL_TRUE;
@@ -478,6 +482,12 @@ static void TaskQueue_Activate(napi_env env, napi_value js_cb, void *context, vo
         OHOS_JS_Storage_ActivateTask(env, queue);
         break;
     default:
+        SDL_LogWarn(SDL_LOG_CATEGORY_SYSTEM,
+                    "TaskQueue_Activate: unknown queue type %u of queue %u",
+                    (unsigned int)queue->key.type, (unsigned int)queue->key.id);
+        SDL_LockMutex(queue->lock);
+        queue->busy = SDL_FALSE;
+        SDL_UnlockMutex(queue->lock);
         break;
     }
 }
@@ -524,6 +534,16 @@ static napi_value Tool_Napi_CreateString(napi_env env, const char *value)
 
     status = napi_create_string_utf8(env, value, NAPI_AUTO_LENGTH, &retval);
     Napi_Tool_CheckStatus(status, "napi_create_string_utf8");
+    return retval;
+}
+
+static napi_value Tool_Napi_CreateDouble(napi_env env, double value)
+{
+    napi_value retval = NULL;
+    napi_status status;
+
+    status = napi_create_uint32(env, value, &retval);
+    Napi_Tool_CheckStatus(status, "napi_create_uint32");
     return retval;
 }
 
@@ -1454,6 +1474,14 @@ typedef enum
     OHOS_WINDOW_SET_RESIZABLE
 } OHOS_WindowCommand;
 
+typedef enum
+{
+    OHOS_WINDOW_MAXIMIZE_FOLLOW_APP        = 0,
+    OHOS_WINDOW_MAXIMIZE_EXIT_IMMERSIVE    = 1,
+    OHOS_WINDOW_MAXIMIZE_ENTER_IMMERSIVE   = 2,
+    OHOS_WINDOW_MAXIMIZE_ENTER_IMMERSIVE_DISABLE_HOVER = 3
+} OHOS_WindowMaximizePresentation;
+
 /* ---- 3.1 Moudle fields ---------------------------------------------------- */
 
 static char g_ohos_main_window_page_path[256] = "pages/MainWindowPage";
@@ -1604,6 +1632,21 @@ static double Window_Tool_DecorOffset(napi_env env, napi_value window)
 
 static void OHOS_Window_ReleaseTask(OHOS_WindowTask *task)
 {
+    if (task == NULL) {
+        return;
+    }
+    switch (task->cmd) {
+        case OHOS_WINDOW_SET_TITLE:
+            SDL_free(task->data1);
+            break;
+        default:
+            break;
+    }
+    if (task->sync != NULL) {
+        Sync_Release(task->sync);
+        task->sync = NULL;
+    }
+    SDL_free(task);
 }
 
 /* ---- 3.3 Registeration ---------------------------------------------------- */
@@ -1887,373 +1930,14 @@ static void OHOS_JS_Window_UnregisterListeners(napi_env env, napi_value window)
     napi_call_function(env, window, off_fn, 1, &type, &ignored);
 }
 
-static napi_value OHOS_JS_Window_OnDestroy(napi_env env, napi_callback_info info)
-{
-    void *data;
-    OHOS_WindowRequest *request = NULL;
-    napi_value destroy_fn = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-
-    if (request->sdl_window_id == g_ohos_main_window_id) {
-        napi_value stage = NULL;
-        napi_delete_reference(env, request->ohos_window_ref_value);
-        napi_get_reference_value(env, g_ohos_window_stage_ref, &stage);
-        napi_get_named_property(env, stage, "releaseUIContent", &destroy_fn);
-        napi_call_function(env, stage, destroy_fn, 0, NULL, &promise);
-    } else {
-        napi_value window = NULL;
-        napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-        napi_delete_reference(env, request->ohos_window_ref_value);
-        napi_get_named_property(env, window, "destroyWindow", &destroy_fn);
-        napi_call_function(env, window, destroy_fn, 0, NULL, &promise);
-    }
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetBordered(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value fn = NULL, promise = NULL, window = NULL, bordered = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    napi_get_boolean(env, (request->bordered == SDL_TRUE) ? true : false, &bordered);
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_named_property(env, window, "setWindowDecorVisible", &fn);
-    napi_call_function(env, window, fn, 1, &bordered, &promise);
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetPos(napi_env env, napi_callback_info info)
-{
-    int32_t result;
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    WindowManager_WindowProperties window_properties;
-    napi_value retval = NULL;
-    int32_t pos_y_offset = 0;
-    int32_t pos_x = 0, pos_y = 0;
-    napi_value window = NULL, fn = NULL, promise = NULL;
-    napi_value argv[2] = { NULL };
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    result = OH_WindowManager_GetWindowProperties(request->ohos_window_id_value, &window_properties);
-    if (result != 0) {
-        napi_get_undefined(env, &retval);
-        return retval;
-    }
-    pos_y_offset = window_properties.drawableRect.posY;
-    pos_x = (int32_t)request->pos_x;
-    pos_y = (int32_t)request->pos_y - pos_y_offset;
-    napi_create_int32(env, pos_x, &argv[0]);
-    napi_create_int32(env, pos_y, &argv[1]);
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_named_property(env, window, "moveWindowToGlobalDisplay", &fn);
-    napi_call_function(env, window, fn, 2, argv, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetResizable(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, arg = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_boolean(env, request->resizable ? true : false, &arg);
-    napi_get_named_property(env, window, "setResizeByDragEnabled", &fn);
-    napi_call_function(env, window, fn, 1, &arg, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetWindowLimits(napi_env env, OHOS_WindowRequest *request, SDL_bool minimum)
-{
-    napi_value window = NULL, limits = NULL, fn = NULL, promise = NULL;
-    napi_value value = NULL;
-
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-
-    /* Unset members stay at 0, which keeps the current limit untouched. */
-    napi_create_object(env, &limits);
-    napi_create_int32(env, request->width, &value);
-    napi_set_named_property(env, limits, minimum ? "minWidth" : "maxWidth", value);
-    napi_create_int32(env, request->height, &value);
-    napi_set_named_property(env, limits, minimum ? "minHeight" : "maxHeight", value);
-
-    napi_get_named_property(env, window, "setWindowLimits", &fn);
-    napi_call_function(env, window, fn, 1, &limits, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetMinimumSize(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    return OHOS_JS_Window_OnSetWindowLimits(env, request, SDL_TRUE);
-}
-
-static napi_value OHOS_JS_Window_OnSetMaximumSize(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    return OHOS_JS_Window_OnSetWindowLimits(env, request, SDL_FALSE);
-}
-
-static napi_value OHOS_JS_Window_OnMaximize(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, arg = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    if (request->sdl_window_id != g_ohos_main_window_id) {
-        napi_get_undefined(env, &promise);
-        return promise;
-    }
-
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_named_property(env, window, "maximize", &fn);
-    napi_create_int32(env, OHOS_WINDOW_PRESENTATION_EXIT_IMMERSIVE, &arg);
-    napi_call_function(env, window, fn, 1, &arg, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnMinimize(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    if (request->sdl_window_id != g_ohos_main_window_id) {
-        napi_get_undefined(env, &promise);
-        return promise;
-    }
-
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_named_property(env, window, "minimize", &fn);
-    napi_call_function(env, window, fn, 0, NULL, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnRestore(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    if (request->sdl_window_id != g_ohos_main_window_id) {
-        napi_get_undefined(env, &promise);
-        return promise;
-    }
-
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_named_property(env, window, "restore", &fn);
-    napi_call_function(env, window, fn, 0, NULL, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnRaise(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-
-    /* raiseToAppTop() only applies to subwindows. */
-    if (request->sdl_window_id == g_ohos_main_window_id) {
-        napi_get_undefined(env, &promise);
-        return promise;
-    }
-
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_get_named_property(env, window, "raiseToAppTop", &fn);
-    napi_call_function(env, window, fn, 0, NULL, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnShow(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-
-    if (request->shown) {
-        /* There is no hide(); a hidden main window comes back with restore(). */
-        napi_get_named_property(env, window,
-                                (request->sdl_window_id == g_ohos_main_window_id) ? "restore" : "showWindow",
-                                &fn);
-        napi_call_function(env, window, fn, 0, NULL, &promise);
-    } else {
-        /* There is no hide(); minimizing is the only way to take it off screen. */
-        napi_get_named_property(env, window, "minimize", &fn);
-        napi_call_function(env, window, fn, 0, NULL, &promise);
-    }
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetFullscreen(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, arg = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                 "OHOS set fullscreen: window=%u main=%u fullscreen=%d",
-                 (unsigned)request->sdl_window_id, (unsigned)g_ohos_main_window_id,
-                 (int)request->fullscreen);
-
-    if (request->sdl_window_id != g_ohos_main_window_id) {
-        napi_get_undefined(env, &promise);
-        return promise;
-    }
-
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-
-    if (request->fullscreen) {
-        napi_get_named_property(env, window, "maximize", &fn);
-        napi_create_int32(env, OHOS_WINDOW_PRESENTATION_ENTER_IMMERSIVE, &arg);
-        napi_call_function(env, window, fn, 1, &arg, &promise);
-    } else {
-        napi_get_named_property(env, window, "recover", &fn);
-        napi_call_function(env, window, fn, 0, NULL, &promise);
-    }
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetTitle(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL, fn = NULL, arg = NULL, promise = NULL;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-    napi_create_string_utf8(env, request->title, NAPI_AUTO_LENGTH, &arg);
-    napi_get_named_property(env, window, "setWindowTitle", &fn);
-    napi_call_function(env, window, fn, 1, &arg, &promise);
-
-    return promise;
-}
-
-static napi_value OHOS_JS_Window_OnSetSize(napi_env env, napi_callback_info info)
-{
-    void *data = NULL;
-    OHOS_WindowRequest *request = NULL;
-    napi_value window = NULL;
-    napi_value context = NULL;
-    napi_value fn = NULL;
-    napi_value arg = NULL;
-    napi_value result = NULL;
-    napi_value exception = NULL;
-    napi_value argv[2] = { NULL, NULL };
-    napi_value promise = NULL;
-    bool decor_visible = false;
-    double decor_vp = 0.0;
-    double decor_px = 0.0;
-    bool pending = false;
-    int32_t width = 0;
-    int32_t height = 0;
-
-    napi_get_cb_info(env, info, 0, NULL, NULL, &data);
-    request = (OHOS_WindowRequest *)data;
-    napi_get_reference_value(env, request->ohos_window_ref_value, &window);
-
-    /* Ask the window whether it really shows a title bar instead of trusting the
-       request: the previous call may have been rejected by the platform. */
-    if (napi_get_named_property(env, window, "getWindowDecorVisible", &fn) == napi_ok &&
-        napi_call_function(env, window, fn, 0, NULL, &result) == napi_ok) {
-        napi_get_value_bool(env, result, &decor_visible);
-    } else {
-        decor_visible = (request->bordered == SDL_TRUE);
-    }
-
-    /* A window is sized including its title bar while the request carries the size
-       of the content area, so the title bar has to be added on top. */
-    if (decor_visible) {
-        if (napi_get_named_property(env, window, "getWindowDecorHeight", &fn) == napi_ok &&
-            napi_call_function(env, window, fn, 0, NULL, &result) == napi_ok) {
-            napi_get_value_double(env, result, &decor_vp);
-
-            /* Convert with the window's own UIContext so vp and px are converted
-               exactly the way ArkUI converted them when it laid the window out. */
-            if (napi_get_named_property(env, window, "getUIContext", &fn) == napi_ok &&
-                napi_call_function(env, window, fn, 0, NULL, &context) == napi_ok &&
-                napi_get_named_property(env, context, "vp2px", &fn) == napi_ok &&
-                napi_create_double(env, decor_vp, &arg) == napi_ok &&
-                napi_call_function(env, context, fn, 1, &arg, &result) == napi_ok) {
-                napi_get_value_double(env, result, &decor_px);
-            }
-        }
-    }
-
-    /* A rejected call leaves a pending exception that would break the rest of the
-       promise chain; the title bar is then simply not accounted for. */
-    napi_is_exception_pending(env, &pending);
-    if (pending) {
-        napi_get_and_clear_last_exception(env, &exception);
-        decor_vp = 0.0;
-        decor_px = 0.0;
-    }
-
-    width = request->width;
-    height = request->height + (int32_t)SDL_lround(decor_px);
-
-    /* Temporary: shows what the platform reports until the sizes are trusted. */
-    SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
-                 "OHOS set size: requested=%dx%d visible=%d decor=%.1fvp/%.1fpx send=%dx%d",
-                 request->width, request->height, (int)decor_visible,
-                 decor_vp, decor_px, width, height);
-
-    napi_create_int32(env, width, &argv[0]);
-    napi_create_int32(env, height, &argv[1]);
-    napi_get_named_property(env, window, "resize", &fn);
-    napi_call_function(env, window, fn, 2, argv, &promise);
-    return promise;
-}
-
 static napi_value OHOS_JS_Window_OnTaskDone(napi_env env, napi_callback_info info)
 {
-    OHOS_Task *task = NULL;
+    OHOS_WindowTask *task = NULL;
     OHOS_TaskQueue *queue = NULL;
     napi_value retval = NULL;
 
     napi_get_cb_info(env, info, NULL, NULL, NULL, (void **)&task);
-    queue = task->window.queue;
+    queue = task->queue;
     OHOS_Window_ReleaseTask(task);
 
     OHOS_JS_Window_ActivateTask(env, queue);
@@ -2486,14 +2170,84 @@ endfunc:
 
 static napi_value Window_RunSetTitle(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    napi_value title = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "");
+        goto endfunc;
+    }
+    title = Tool_Napi_CreateString(env, (task->data1 != NULL) ? (const char *)task->data1 : "");
+    retval = Tool_Napi_CallMethods(env, window, "setWindowTitle", 1, &title);
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
-static napi_value Window_RunSetFullscreen(napi_env env, OHOS_WindowTask *task)
+static napi_value Window_RunSetFullscreenBorderless(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    bool fullscreen_borderless = (bool)(intptr_t)task->data1;
+    
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "");
+        goto endfunc;
+    }
+    if (fullscreen_borderless) {
+        napi_value presentation = NULL;
+
+        presentation = Tool_Napi_CreateInt32(env, OHOS_WINDOW_MAXIMIZE_ENTER_IMMERSIVE_DISABLE_HOVER);
+        retval = Tool_Napi_CallMethods(env, window, "maximize", 1, &presentation);
+    } else {
+        retval = Tool_Napi_CallMethods(env, window, "recover", 0, NULL);
+    }
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunShow(napi_env env, OHOS_WindowTask *task)
 {
+    /* The support for this interface varies significantly across
+       the main window, sub-windows, and different devices,
+       requiring subsequent adjustments. */
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    bool shown = (bool)(intptr_t)(task->data1);
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "");
+        goto endfunc;
+    }
+    if (shown) {
+        if (task->key.id == g_ohos_main_window_id) {
+            retval = Tool_Napi_CallMethods(env, window, "restore", 0, NULL);
+        } else {
+            retval = Tool_Napi_CallMethods(env, window, "showWindow", 0, NULL);
+        }
+    } else {
+        retval = Tool_Napi_CallMethods(env, window, "minimize", 0, NULL);
+    }
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunSetBordered(napi_env env, OHOS_WindowTask *task)
@@ -2541,34 +2295,210 @@ endfunc:
 
 static napi_value Window_RunMaximize(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    napi_value presentation = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunMaximize: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    if (task->key.id != g_ohos_main_window_id) {
+        SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunMaximize: window %u is not the main window",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    presentation = Tool_Napi_CreateInt32(env, OHOS_WINDOW_MAXIMIZE_EXIT_IMMERSIVE);
+    retval = Tool_Napi_CallMethods(env, window, "maximize", 1, &presentation);
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunMinimize(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunMinimize: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    retval = Tool_Napi_CallMethods(env, window, "minimize", 0, NULL);
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunRestore(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunRestore: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    if (task->key.id == g_ohos_main_window_id) {
+        /* restore() only supports the main window */
+        retval = Tool_Napi_CallMethods(env, window, "restore", 0, NULL);
+    } else {
+        /* For a subwindow minimize() hides it; showWindow() brings it back. */
+        retval = Tool_Napi_CallMethods(env, window, "showWindow", 0, NULL);
+    }
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunRaise(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunRaise: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    if (task->key.id == g_ohos_main_window_id) {
+        /* The main window has no raise API; show it instead. */
+        retval = Tool_Napi_CallMethods(env, window, "showWindow", 0, NULL);
+    } else {
+        /* raiseToAppTop() only applies to subwindows. */
+        retval = Tool_Napi_CallMethods(env, window, "raiseToAppTop", 0, NULL);
+    }
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
+/* Not implemented: the ArkTS window API has no way to request the input focus. */
 static napi_value Window_RunSetInputFocus(napi_env env, OHOS_WindowTask *task)
 {
+    (void)task;
+
+    return Tool_Napi_PromiseResolved(env);
 }
 
 static napi_value Window_RunSetMinimumSize(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    napi_value limits = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunSetMinimumSize: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+
+    /* Unset members stay at 0, which keeps the current limit untouched. */
+    limits = Tool_Napi_CreateObj(env);
+    if (limits == NULL ||
+        Tool_Napi_SetUint32(env, limits, "minWidth", (uint32_t)(intptr_t)task->data1) != 0 ||
+        Tool_Napi_SetUint32(env, limits, "minHeight", (uint32_t)(intptr_t)task->data2) != 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunSetMinimumSize: cannot build the limits of window %u",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    retval = Tool_Napi_CallMethods(env, window, "setWindowLimits", 1, &limits);
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunSetMaximumSize(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    napi_value limits = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunSetMaximumSize: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+
+    /* Unset members stay at 0, which keeps the current limit untouched. */
+    limits = Tool_Napi_CreateObj(env);
+    if (limits == NULL ||
+        Tool_Napi_SetUint32(env, limits, "maxWidth", (uint32_t)(intptr_t)task->data1) != 0 ||
+        Tool_Napi_SetUint32(env, limits, "maxHeight", (uint32_t)(intptr_t)task->data2) != 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunSetMaximumSize: cannot build the limits of window %u",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    retval = Tool_Napi_CallMethods(env, window, "setWindowLimits", 1, &limits);
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static napi_value Window_RunSetResizable(napi_env env, OHOS_WindowTask *task)
 {
+    napi_value retval = NULL;
+    napi_value window = NULL;
+    napi_value resizable = NULL;
+
+    SDL_assert(env != NULL);
+    SDL_assert(task != NULL);
+
+    window = Window_Tool_Lookup(env, task->key.id);
+    if (window == NULL) {
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
+                     "Window_RunSetResizable: window %u is not registered",
+                     (unsigned int)task->key.id);
+        goto endfunc;
+    }
+    resizable = Tool_Napi_CreateBoolean(env, (task->data1 != NULL));
+    retval = Tool_Napi_CallMethods(env, window, "setResizeByDragEnabled", 1, &resizable);
+
+endfunc:
+    retval = (retval == NULL) ? Tool_Napi_PromiseResolved(env) : retval;
+    return retval;
 }
 
 static void Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue)
@@ -2602,7 +2532,7 @@ static void Window_ActivateTask(napi_env env, OHOS_TaskQueue *queue)
         promise = Window_RunSetTitle(env, task);
         break;
     case OHOS_WINDOW_SET_FULLSCREEN:
-        promise = Window_RunSetFullscreen(env, task);
+        promise = Window_RunSetFullscreenBorderless(env, task);
         break;
     case OHOS_WINDOW_SHOW:
         promise = Window_RunShow(env, task);
